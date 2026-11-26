@@ -17,7 +17,7 @@ The backend accepts `DATABASE_URL` and uses SQLite by default for local developm
 3. Render generates `JWT_SECRET` for the service.
 4. After the frontend URL is known, set `CORS_ORIGINS` to a comma-separated list containing that exact HTTPS origin, plus `https://localhost` and `capacitor://localhost` for the Android WebView.
 
-The API runs the paper-bot loop in the service process. Use an always-on Render instance; a sleeping instance pauses the bot. Review the selected plan and its cost before creating the service.
+The API runs the paper-bot loop in the service process. The current Render blueprint uses the Free plan, which may sleep after inactivity and pause the bot. Upgrade to an always-on plan if continuous background trading is required; review its cost before upgrading.
 
 ## 3. Deploy the web frontend to Vercel
 
