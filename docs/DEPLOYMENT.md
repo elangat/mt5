@@ -1,0 +1,43 @@
+# Deployment
+
+The app uses a managed PostgreSQL database on Supabase, the existing FastAPI service on Render, and a static frontend deployed to Vercel or packaged for Android with Capacitor. The Android app still needs an internet connection to reach the API.
+
+## 1. Create the Supabase database
+
+1. Create a Supabase project.
+2. In the project dashboard, open **Connect** and copy the PostgreSQL **session pooler** connection URI. Use the URI with SSL enabled (`sslmode=require`); URL-encode special characters in the password.
+3. Keep the connection URI private. The app connects directly through the backend, so do not put the database password, Supabase service-role key, or any database credential in the frontend.
+
+The backend accepts `DATABASE_URL` and uses SQLite by default for local development. When a PostgreSQL URL is supplied, SQLAlchemy uses the Psycopg 3 driver. Tables are created at backend startup.
+
+## 2. Run the API on Render
+
+1. Push this repository to GitHub and create a new Render Blueprint from it. Render reads [`render.yaml`](../render.yaml) and uses [`backend/Dockerfile`](../backend/Dockerfile).
+2. Set `DATABASE_URL` to the Supabase session-pooler URI in the Render service environment.
+3. Render generates `JWT_SECRET` for the service.
+4. After the frontend URL is known, set `CORS_ORIGINS` to a comma-separated list containing that exact HTTPS origin, plus `https://localhost` and `capacitor://localhost` for the Android WebView.
+
+The API runs the paper-bot loop in the service process. Use an always-on Render instance; a sleeping instance pauses the bot. Review the selected plan and its cost before creating the service.
+
+## 3. Deploy the web frontend to Vercel
+
+1. Import the GitHub repository into Vercel and set the project root directory to `frontend`.
+2. Set `NEXT_PUBLIC_API_URL` to the HTTPS URL of the Render API, for example `https://mt5-api.onrender.com`.
+3. Deploy with the default `npm run build` command. Next.js exports static assets to `frontend/out`.
+4. Add the exact Vercel deployment origin to the Render service's `CORS_ORIGINS`, then redeploy the API.
+
+`NEXT_PUBLIC_API_URL` is embedded when the frontend is built, so update it and rebuild when the API URL changes.
+
+## 4. Build the Android APK
+
+The Capacitor Android project is under `frontend/android`.
+
+1. Set `NEXT_PUBLIC_API_URL` to the deployed Render API URL in the build environment.
+2. From `frontend`, run `npm run android:sync`. This builds the static site and copies it into the Android project.
+3. Run `npm run android:open`, then use Android Studio to build and sign the APK.
+
+An Android SDK and Java/Android Studio installation are required to produce the APK. The current development environment does not have those tools installed. The APK bundles the frontend, but still requires the Render API and Supabase database to be available.
+
+## Local configuration
+
+Use `.env.example` as a reference for local settings. The backend defaults to SQLite and `http://localhost:8000`; export any overrides in your shell or IDE. Hosted credentials belong only in Render's environment settings, not in Git or the Vercel frontend.

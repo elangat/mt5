@@ -1,0 +1,18 @@
+services:
+  frontend:
+    ports:
+      - "3000:80"
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://localhost:8000}"
+    depends_on:
+      - backend
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: "${DATABASE_URL:-sqlite:///./aurum.db}"
+      JWT_SECRET: "${JWT_SECRET:-development-only-change-me}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3000,https://localhost,capacitor://localhost}"
