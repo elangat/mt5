@@ -10,7 +10,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 
 import jwt
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -415,6 +415,21 @@ async def shutdown() -> None:
     for task in getattr(app.state, "background_tasks", []):
         task.cancel()
     await asyncio.gather(*getattr(app.state, "background_tasks", []), return_exceptions=True)
+
+
+@app.get("/", include_in_schema=False)
+def root():
+    return {
+        "service": app.title,
+        "status": "ok",
+        "health": "/api/health",
+        "docs": "/docs",
+    }
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
 
 
 @app.get("/api/health")

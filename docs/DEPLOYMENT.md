@@ -19,6 +19,8 @@ The backend accepts `DATABASE_URL` and uses SQLite by default for local developm
 
 The API runs the paper-bot loop in the service process. The current Render blueprint uses the Free plan, which may sleep after inactivity and pause the bot. Upgrade to an always-on plan if continuous background trading is required; review its cost before upgrading.
 
+The Render URL serves the backend API, not the web dashboard. Its root shows API status; `/api/health` is the health check and `/docs` lists the API endpoints. Deploy the dashboard separately to Vercel or package it with Capacitor for Android.
+
 ## 3. Deploy the web frontend to Vercel
 
 1. Import the GitHub repository into Vercel and set the project root directory to `frontend`.
