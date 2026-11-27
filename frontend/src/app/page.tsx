@@ -147,13 +147,25 @@ function movingAverageData(candles: CandlestickData[], period = 20): LineData[] 
 function IndicatorIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m3 16 4-2 3-7 4 7 3-3 4-6" />
-      <path d="m18 5 3-.5-.5 3" />
+      <path d="M3 16c3.2 0 3.2-8 6.4-8s3.2 8 6.4 8S19 8 22 8" />
+      <path d="m18.5 8 3.5 0-1.2 3" />
     </svg>
   );
 }
 
-function ChartObjectsIcon() {
+function PendingOrderIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m4 17 7-6 4 3 5-7" />
+      <circle cx="4" cy="17" r="1.8" fill="currentColor" />
+      <circle cx="11" cy="11" r="1.8" fill="currentColor" />
+      <circle cx="15" cy="14" r="1.8" fill="currentColor" />
+      <circle cx="20" cy="7" r="1.8" fill="currentColor" />
+    </svg>
+  );
+}
+
+function CandleChartIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6">
       <rect x="2.5" y="5" width="13" height="11" rx="1.5" fill="#4388d5" />
@@ -186,7 +198,7 @@ function LineChartStyleIcon() {
 function ChartTypeIcon({ chartStyle }: { chartStyle: ChartStyle }) {
   if (chartStyle === "line") return <LineChartStyleIcon />;
   if (chartStyle === "bars") return <CandlestickChart aria-hidden="true" size={24} className="text-[#4388d5]" />;
-  return <ChartObjectsIcon />;
+  return <CandleChartIcon />;
 }
 
 function MarketChart({
@@ -420,6 +432,13 @@ export default function Home() {
     },
   }), [token]);
 
+  const invalidateSession = useCallback((invalidToken: string) => {
+    const savedToken = localStorage.getItem("aurum_token");
+    if (savedToken && savedToken !== invalidToken) return;
+    localStorage.removeItem("aurum_token");
+    setToken((currentToken) => currentToken === invalidToken ? "" : currentToken);
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
       const quoteResponse = await fetch(`${API}/api/market/quote`);
@@ -439,6 +458,11 @@ export default function Home() {
         authenticatedFetch("/api/history"),
       ]);
       const responses = [accountResponse, positionResponse, historyResponse];
+      if (responses.some((response) => response.status === 401)) {
+        invalidateSession(token);
+        refreshFailureLogged.current = false;
+        return;
+      }
       if (responses.some((response) => !response.ok)) {
         throw new Error(`Dashboard data request failed (${responses.map((response) => response.status).join(", ")}).`);
       }
@@ -452,12 +476,23 @@ export default function Home() {
         refreshFailureLogged.current = true;
       }
     }
-  }, [authenticatedFetch, token]);
+  }, [authenticatedFetch, invalidateSession, token]);
 
   useEffect(() => {
     let cancelled = false;
     async function ensureSession() {
       let saved = localStorage.getItem("aurum_token");
+      if (saved) {
+        const validation = await fetch(`${API}/api/account`, {
+          headers: { Authorization: `Bearer ${saved}` },
+        });
+        if (validation.status === 401) {
+          localStorage.removeItem("aurum_token");
+          saved = null;
+        } else if (!validation.ok) {
+          throw new Error(`Demo account validation failed (${validation.status}).`);
+        }
+      }
       if (!saved) {
         const response = await fetch(`${API}/api/auth/register`, {
           method: "POST",
@@ -468,18 +503,23 @@ export default function Home() {
             name: "Demo Trader",
           }),
         });
-        if (response.ok) saved = (await response.json()).access_token;
+        if (!response.ok) throw new Error(`Demo account registration failed (${response.status}).`);
+        const result: { access_token: string } = await response.json();
+        saved = result.access_token;
       }
       if (!cancelled && saved) {
         localStorage.setItem("aurum_token", saved);
         setToken(saved);
+        setError("");
       }
     }
-    ensureSession().catch((reason) => {
-      console.warn("Could not initialize the demo account.", reason);
-    });
+    if (!token) {
+      ensureSession().catch((reason) => {
+        if (!cancelled) console.warn("Could not initialize the demo account.", reason);
+      });
+    }
     return () => { cancelled = true; };
-  }, []);
+  }, [token]);
 
   useEffect(() => {
     const poll = () => { void refresh(); };
@@ -502,10 +542,16 @@ export default function Home() {
         method: "POST",
         body: JSON.stringify({ direction, volume }),
       });
-      if (!response.ok) throw new Error("Order was rejected.");
+      if (response.status === 401) {
+        invalidateSession(token);
+        setError("Demo session expired. Reconnecting; please try again shortly.");
+        return;
+      }
+      if (!response.ok) throw new Error(`Order was rejected (${response.status}).`);
       await refresh();
-    } catch {
-      setError("Unable to place the paper order. Please try again.");
+    } catch (reason) {
+      console.error("Paper order failed.", reason);
+      setError(reason instanceof Error ? reason.message : "Unable to place the paper order. Please try again.");
     }
   }
 
@@ -724,7 +770,7 @@ export default function Home() {
               onClick={openPendingOrder}
               className="grid h-10 w-9 place-items-center rounded"
             >
-              <ChartObjectsIcon />
+              <PendingOrderIcon />
             </button>
           </nav>
         ) : (
@@ -946,10 +992,9 @@ export default function Home() {
 
               {historyTab === "POSITIONS" ? (
                 <>
-                  <article className="flex min-h-[76px] items-center justify-between border-b border-[#dedede] px-4 py-2">
+                  <article className="flex min-h-[60px] items-center justify-between border-b border-[#dedede] px-4 py-2">
                     <div className="min-w-0">
                       <p className="text-[16px] font-bold">Balance</p>
-                      <p className="text-[14px] font-semibold text-[#858585]">MT5 Virtual Money deposit</p>
                     </div>
                     <div className="ml-3 shrink-0 text-right">
                       <p className="text-[14px] text-[#888888]">{historyDate(account.createdAt)}</p>
@@ -975,10 +1020,9 @@ export default function Home() {
               ) : (
                 <>
                   {historyDealRows.map((deal) => deal.event === "balance" ? (
-                    <article key={deal.id} className="flex min-h-[76px] items-center justify-between border-b border-[#dedede] px-4 py-2">
+                    <article key={deal.id} className="flex min-h-[60px] items-center justify-between border-b border-[#dedede] px-4 py-2">
                       <div className="min-w-0">
                         <p className="text-[16px] font-bold">Balance</p>
-                        <p className="text-[14px] font-semibold text-[#858585]">MT5 Virtual Money deposit</p>
                       </div>
                       <div className="ml-3 shrink-0 text-right">
                         <p className="text-[14px] text-[#888888]">{historyDate(deal.timestamp)}</p>
