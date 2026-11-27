@@ -22,7 +22,6 @@ import {
   CandlestickChart,
   Ellipsis,
   History,
-  LineChart,
   Menu,
   MessageSquare,
   PlusSquare,
@@ -147,9 +146,9 @@ function movingAverageData(candles: CandlestickData[], period = 20): LineData[] 
 
 function IndicatorIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 16c3.2 0 3.2-8 6.4-8s3.2 8 6.4 8S19 8 22 8" />
-      <path d="m18.5 8 3.5 0-1.2 3" />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m3 16 4-2 3-7 4 7 3-3 4-6" />
+      <path d="m18 5 3-.5-.5 3" />
     </svg>
   );
 }
@@ -166,24 +165,28 @@ function ChartObjectsIcon() {
 
 function CrosshairToolIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="square">
-      <path d="M12 2v6m0 8v6M2 12h6m8 0h6" />
-      <path d="M9 9h6v6H9z" />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square">
+      <path d="M12 2v7m0 6v7M2 12h7m6 0h7" />
+    </svg>
+  );
+}
+
+function LineChartStyleIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m4 16 6-5 5 3 5-7" />
+      <circle cx="4" cy="16" r="1.6" fill="currentColor" />
+      <circle cx="10" cy="11" r="1.6" fill="currentColor" />
+      <circle cx="15" cy="14" r="1.6" fill="currentColor" />
+      <circle cx="20" cy="7" r="1.6" fill="currentColor" />
     </svg>
   );
 }
 
 function ChartTypeIcon({ chartStyle }: { chartStyle: ChartStyle }) {
-  if (chartStyle === "line") return <LineChart aria-hidden="true" size={24} className="text-[#4388d5]" />;
+  if (chartStyle === "line") return <LineChartStyleIcon />;
   if (chartStyle === "bars") return <CandlestickChart aria-hidden="true" size={24} className="text-[#4388d5]" />;
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6">
-      <circle cx="12" cy="12" r="9" fill="#e05b61" />
-      <path d="M12 3a9 9 0 0 0 0 18z" fill="#4388d5" />
-      <circle cx="12" cy="12" r="5.6" fill="white" />
-      <path d="M12 6.4a5.6 5.6 0 0 0 0 11.2z" fill="#dfeafa" />
-    </svg>
-  );
+  return <ChartObjectsIcon />;
 }
 
 function MarketChart({
