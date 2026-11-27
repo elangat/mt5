@@ -34,6 +34,25 @@ The Blueprint also defines a free static site named `mt5-web`. It builds `fronte
 
 `NEXT_PUBLIC_API_URL` is embedded when the frontend is built, so update it and rebuild when the API URL changes.
 
+## Chart order modes
+
+The chart's Buy and Sell quote buttons place instant paper orders at the current market price. The limit-order tool creates a pending Buy Limit or Sell Limit; Buy Limits must be below Ask, Sell Limits above Bid, and the backend opens a paper position only after the quote reaches the limit. Pending orders are stored in `pending_orders`, created automatically at API startup, so configure Render with the persistent Supabase `DATABASE_URL` before relying on them across restarts.
+
+## Admin panel
+
+The admin panel is available at `/admin/` and is limited by backend authorization to accounts whose `public.users.role` is `admin`. Admin access cannot be granted from the app. To promote an account:
+
+1. Open the dashboard in the browser that should have admin access, then visit `/admin/`. If the current account is not an admin, the page displays its email.
+2. In the Supabase SQL editor, promote only the intended account:
+
+   ```sql
+   UPDATE public.users SET role = 'admin' WHERE email = 'admin@example.com';
+   ```
+
+3. Reload `/admin/`. The dashboard also shows an Admin shortcut for that account.
+
+Balance adjustments are written to the account ledger and admin audit trail. Closed-trade corrections retain before/after values and a reason; the account balance and realized P/L are reconciled with any change to net P/L. The API rejects adjustments or corrections that would make an account balance negative. Admin audit rows are stored in `admin_audit_entries`, created automatically on API startup.
+
 ## 5. Build the Android APK
 
 The Capacitor Android project is under `frontend/android`.

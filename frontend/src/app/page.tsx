@@ -2,28 +2,33 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BarSeries,
   CandlestickSeries,
   createChart,
+  LineSeries,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type BarData,
   type CandlestickData,
+  type LineData,
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
   ArrowDown,
   ArrowDownUp,
   ArrowUp,
+  CalendarDays,
   CandlestickChart,
-  Crosshair,
   Ellipsis,
   History,
   LineChart,
   Menu,
   MessageSquare,
-  Orbit,
   PlusSquare,
-  TrendingUp,
+  RefreshCw,
+  ShieldCheck,
+  Waypoints,
 } from "lucide-react";
 
 type Quote = { bid: string; ask: string; mid: string; spread: string; mode: string };
@@ -31,6 +36,10 @@ type Account = {
   balance: string;
   equity: string;
   floatingPnl: string;
+  email?: string;
+  role?: string;
+  realizedPnl?: string;
+  createdAt?: string;
   usedMargin?: string;
   freeMargin: string;
   marginLevel?: string | null;
@@ -53,15 +62,55 @@ type Trade = {
   entryPrice: string;
   exitPrice: string;
   netPnl: string;
+  commission?: string;
+  openedAt?: string | null;
   closedAt: string | null;
 };
+type HistoryOrder = {
+  id: string;
+  symbol: string;
+  direction: string;
+  volume: string;
+  price: string;
+  timestamp: string | null | undefined;
+};
+type HistoryDeal = {
+  id: string;
+  symbol?: string;
+  direction?: string;
+  volume?: string;
+  price?: string;
+  timestamp: string | null | undefined;
+  event: "balance" | "in" | "out";
+  amount?: string;
+  profit?: string;
+};
 type Tab = "Quotes" | "Charts" | "Trade" | "History" | "Messages";
+type HistoryTab = "POSITIONS" | "ORDERS" | "DEALS";
+type ChartTimeframe = "M1" | "M5" | "M15" | "M30" | "H1" | "H4" | "D1";
+type ChartStyle = "candles" | "bars" | "line";
+type PendingOrder = {
+  id: number;
+  direction: "BUY" | "SELL";
+  volume: string;
+  limitPrice: string;
+  createdAt: string;
+};
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const timeframeSeconds: Record<ChartTimeframe, number> = {
+  M1: 60,
+  M5: 300,
+  M15: 900,
+  M30: 1800,
+  H1: 3600,
+  H4: 14400,
+  D1: 86400,
+};
 const tabs: { name: Tab; icon: typeof ArrowDownUp }[] = [
   { name: "Quotes", icon: ArrowDownUp },
   { name: "Charts", icon: CandlestickChart },
-  { name: "Trade", icon: TrendingUp },
+  { name: "Trade", icon: Waypoints },
   { name: "History", icon: History },
   { name: "Messages", icon: MessageSquare },
 ];
@@ -70,17 +119,105 @@ function money(value: string | undefined) {
   return Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function MarketChart({ quote }: { quote: Quote }) {
+function historyDate(value: string | null | undefined) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("sv-SE", { hourCycle: "h23" }).replace(/-/g, ".");
+}
+
+function historyTime(value: string | null | undefined) {
+  const timestamp = value ? Date.parse(value) : 0;
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function reverseDirection(direction: string) {
+  return direction === "BUY" ? "SELL" : "BUY";
+}
+
+function movingAverageData(candles: CandlestickData[], period = 20): LineData[] {
+  return candles.slice(period - 1).map((candle, index) => {
+    const window = candles.slice(index, index + period);
+    return {
+      time: candle.time,
+      value: window.reduce((total, item) => total + item.close, 0) / period,
+    };
+  });
+}
+
+function IndicatorIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 16c3.2 0 3.2-8 6.4-8s3.2 8 6.4 8S19 8 22 8" />
+      <path d="m18.5 8 3.5 0-1.2 3" />
+    </svg>
+  );
+}
+
+function ChartObjectsIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6">
+      <rect x="2.5" y="5" width="13" height="11" rx="1.5" fill="#4388d5" />
+      <rect x="9" y="8" width="12.5" height="11" rx="1.5" fill="#e05b61" />
+      <path d="M11 10h8.5v7H11z" fill="#4388d5" />
+    </svg>
+  );
+}
+
+function CrosshairToolIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="square">
+      <path d="M12 2v6m0 8v6M2 12h6m8 0h6" />
+      <path d="M9 9h6v6H9z" />
+    </svg>
+  );
+}
+
+function ChartTypeIcon({ chartStyle }: { chartStyle: ChartStyle }) {
+  if (chartStyle === "line") return <LineChart aria-hidden="true" size={24} className="text-[#4388d5]" />;
+  if (chartStyle === "bars") return <CandlestickChart aria-hidden="true" size={24} className="text-[#4388d5]" />;
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6">
+      <circle cx="12" cy="12" r="9" fill="#e05b61" />
+      <path d="M12 3a9 9 0 0 0 0 18z" fill="#4388d5" />
+      <circle cx="12" cy="12" r="5.6" fill="white" />
+      <path d="M12 6.4a5.6 5.6 0 0 0 0 11.2z" fill="#dfeafa" />
+    </svg>
+  );
+}
+
+function MarketChart({
+  quote,
+  timeframe,
+  chartStyle,
+  crosshairEnabled,
+  showMovingAverage,
+}: {
+  quote: Quote;
+  timeframe: ChartTimeframe;
+  chartStyle: ChartStyle;
+  crosshairEnabled: boolean;
+  showMovingAverage: boolean;
+}) {
   const element = useRef<HTMLDivElement>(null);
   const initialQuote = useRef(quote);
   const chartRef = useRef<IChartApi | null>(null);
-  const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const candlestickRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const barRef = useRef<ISeriesApi<"Bar"> | null>(null);
+  const lineRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const movingAverageRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bidLineRef = useRef<IPriceLine | null>(null);
   const askLineRef = useRef<IPriceLine | null>(null);
   const bucketRef = useRef<number | null>(null);
+  const candlesRef = useRef<CandlestickData[]>([]);
+
+  useEffect(() => {
+    initialQuote.current = quote;
+  }, [quote]);
 
   useEffect(() => {
     if (!element.current) return;
+    const interval = timeframeSeconds[timeframe];
     const chart = createChart(element.current, {
       width: element.current.clientWidth,
       height: Math.max(300, element.current.clientHeight),
@@ -88,33 +225,10 @@ function MarketChart({ quote }: { quote: Quote }) {
       grid: { vertLines: { color: "#e5e5e5", style: 2 }, horzLines: { color: "#e5e5e5", style: 2 } },
       rightPriceScale: { borderColor: "#d5d5d5", minimumWidth: 68 },
       timeScale: { borderColor: "#d5d5d5", timeVisible: true, secondsVisible: false },
-      crosshair: { mode: 1 },
+      crosshair: { mode: 0 },
     });
-    const series = chart.addSeries(CandlestickSeries, {
-      upColor: "#34a68b",
-      downColor: "#e05b61",
-      borderVisible: false,
-      wickUpColor: "#34a68b",
-      wickDownColor: "#e05b61",
-    });
-    const bidLine = series.createPriceLine({
-      price: Number(initialQuote.current.bid),
-      color: "#3e968b",
-      lineWidth: 1,
-      lineStyle: 2,
-      axisLabelVisible: true,
-      title: "",
-    });
-    const askLine = series.createPriceLine({
-      price: Number(initialQuote.current.ask),
-      color: "#d85a61",
-      lineWidth: 1,
-      lineStyle: 2,
-      axisLabelVisible: true,
-      title: "",
-    });
-
-    const now = Math.floor(Date.now() / 60_000) * 60;
+    const colors = { upColor: "#34a68b", downColor: "#e05b61" };
+    const now = Math.floor(Date.now() / 1000 / interval) * interval;
     let price = Number(initialQuote.current.mid) - 5;
     const data: CandlestickData[] = [];
     for (let index = 59; index >= 0; index--) {
@@ -122,7 +236,7 @@ function MarketChart({ quote }: { quote: Quote }) {
       const drift = Math.sin(index * 0.63) * 0.48 + Math.cos(index * 0.17) * 0.25;
       const close = open + drift;
       data.push({
-        time: (now - index * 60) as UTCTimestamp,
+        time: (now - index * interval) as UTCTimestamp,
         open,
         high: Math.max(open, close) + 0.15,
         low: Math.min(open, close) - 0.15,
@@ -131,18 +245,69 @@ function MarketChart({ quote }: { quote: Quote }) {
       price = close;
     }
     const shift = Number(initialQuote.current.mid) - data[data.length - 1].close;
-    series.setData(data.map((candle) => ({
+    const candles = data.map((candle) => ({
       ...candle,
       open: candle.open + shift,
       high: candle.high + shift,
       low: candle.low + shift,
       close: candle.close + shift,
-    })));
+    }));
+    candlesRef.current = candles;
+
+    let activeSeries: ISeriesApi<"Candlestick"> | ISeriesApi<"Bar"> | ISeriesApi<"Line">;
+    if (chartStyle === "candles") {
+      const series = chart.addSeries(CandlestickSeries, {
+        ...colors,
+        borderVisible: false,
+        wickUpColor: colors.upColor,
+        wickDownColor: colors.downColor,
+      });
+      series.setData(candles);
+      candlestickRef.current = series;
+      activeSeries = series;
+    } else if (chartStyle === "bars") {
+      const series = chart.addSeries(BarSeries, colors);
+      const barData: BarData[] = candles.map(({ time, open, high, low, close }) => ({
+        time,
+        open,
+        high,
+        low,
+        close,
+      }));
+      series.setData(barData);
+      barRef.current = series;
+      activeSeries = series;
+    } else {
+      const series = chart.addSeries(LineSeries, { color: "#3482e6", lineWidth: 2 });
+      series.setData(candles.map(({ time, close }) => ({ time, value: close })));
+      lineRef.current = series;
+      activeSeries = series;
+    }
+    const bidLine = activeSeries.createPriceLine({
+      price: Number(initialQuote.current.bid),
+      color: "#3e968b",
+      lineWidth: 1,
+      lineStyle: 2,
+      axisLabelVisible: true,
+      title: "",
+    });
+    const askLine = activeSeries.createPriceLine({
+      price: Number(initialQuote.current.ask),
+      color: "#d85a61",
+      lineWidth: 1,
+      lineStyle: 2,
+      axisLabelVisible: true,
+      title: "",
+    });
+    const movingAverage = showMovingAverage
+      ? chart.addSeries(LineSeries, { color: "#e5a12b", lineWidth: 2 })
+      : null;
+    movingAverage?.setData(movingAverageData(candles));
     chart.timeScale().fitContent();
     chartRef.current = chart;
-    seriesRef.current = series;
     bidLineRef.current = bidLine;
     askLineRef.current = askLine;
+    movingAverageRef.current = movingAverage;
     bucketRef.current = now;
 
     const resizeObserver = new ResizeObserver(() => {
@@ -153,38 +318,66 @@ function MarketChart({ quote }: { quote: Quote }) {
       resizeObserver.disconnect();
       chart.remove();
       chartRef.current = null;
-      seriesRef.current = null;
+      candlestickRef.current = null;
+      barRef.current = null;
+      lineRef.current = null;
+      movingAverageRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
     };
-  }, []);
+  }, [chartStyle, showMovingAverage, timeframe]);
 
   useEffect(() => {
-    const series = seriesRef.current;
-    if (!series) return;
-    const currentTime = Math.floor(Date.now() / 60_000) * 60;
+    const interval = timeframeSeconds[timeframe];
+    const currentTime = Math.floor(Date.now() / 1000 / interval) * interval;
     const time = currentTime as UTCTimestamp;
     const price = Number(quote.mid);
-    if (!Number.isFinite(price)) return;
+    if (!chartRef.current || !Number.isFinite(price)) return;
     bidLineRef.current?.applyOptions({ price: Number(quote.bid) });
     askLineRef.current?.applyOptions({ price: Number(quote.ask) });
+    const candles = candlesRef.current;
+    const last = candles[candles.length - 1];
+    let candle: CandlestickData;
     if (bucketRef.current !== currentTime) {
       bucketRef.current = currentTime;
-      series.update({ time, open: price, high: price, low: price, close: price });
+      candle = { time, open: price, high: price, low: price, close: price };
+      candles.push(candle);
+      if (candles.length > 120) candles.shift();
+    } else if (last && last.time === time) {
+      candle = {
+        time,
+        open: last.open,
+        high: Math.max(last.high, price),
+        low: Math.min(last.low, price),
+        close: price,
+      };
+      candles[candles.length - 1] = candle;
+    } else {
       return;
     }
-    const last = series.dataByIndex(series.data().length - 1) as CandlestickData | null;
-    if (last && last.time === time) {
-      series.update({ time, open: last.open, high: Math.max(last.high, price), low: Math.min(last.low, price), close: price });
-    }
-  }, [quote.mid, quote.ask, quote.bid]);
+    candlestickRef.current?.update(candle);
+    barRef.current?.update(candle);
+    lineRef.current?.update({ time, value: price });
+    movingAverageRef.current?.setData(movingAverageData(candles));
+  }, [quote.mid, quote.ask, quote.bid, timeframe]);
 
-  return <div ref={element} className="h-[min(56vh,620px)] min-h-[300px] w-full bg-white" />;
+  useEffect(() => {
+    chartRef.current?.applyOptions({ crosshair: { mode: crosshairEnabled ? 0 : 2 } });
+  }, [crosshairEnabled]);
+
+  return <div ref={element} className="h-[calc(100dvh_-_230px)] min-h-[300px] max-h-[1000px] w-full bg-white" />;
 }
 
 export default function Home() {
   const [token, setToken] = useState("");
   const [tab, setTab] = useState<Tab>("Trade");
+  const [historyTab, setHistoryTab] = useState<HistoryTab>("POSITIONS");
+  const [historyNewestFirst, setHistoryNewestFirst] = useState(false);
+  const [chartMenu, setChartMenu] = useState<"timeframe" | "indicators" | "style" | null>(null);
+  const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframe>("M1");
+  const [chartStyle, setChartStyle] = useState<ChartStyle>("candles");
+  const [crosshairEnabled, setCrosshairEnabled] = useState(true);
+  const [showMovingAverage, setShowMovingAverage] = useState(false);
   const [quote, setQuote] = useState<Quote>({
     bid: "3573.30",
     ask: "3573.66",
@@ -196,14 +389,20 @@ export default function Home() {
     balance: "10000.00",
     equity: "10000.00",
     floatingPnl: "0.00",
+    realizedPnl: "0.00",
     usedMargin: "0.00",
     freeMargin: "10000.00",
     marginLevel: null,
   });
   const [positions, setPositions] = useState<Position[]>([]);
   const [history, setHistory] = useState<Trade[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
   const [volume, setVolume] = useState("0.10");
   const [showOrder, setShowOrder] = useState(false);
+  const [showPendingOrder, setShowPendingOrder] = useState(false);
+  const [pendingDirection, setPendingDirection] = useState<"BUY" | "SELL">("BUY");
+  const [pendingLimitPrice, setPendingLimitPrice] = useState("3572.50");
+  const [pendingOrderError, setPendingOrderError] = useState("");
   const [error, setError] = useState("");
   const [quoteDirection, setQuoteDirection] = useState<"up" | "down" | "flat">("flat");
   const previousMid = useRef(Number(quote.mid));
@@ -318,25 +517,226 @@ export default function Home() {
     }
   }
 
+  async function loadPendingOrders() {
+    const response = await authenticatedFetch("/api/pending-orders");
+    if (!response.ok) throw new Error("Pending orders could not be loaded.");
+    setPendingOrders(await response.json());
+  }
+
+  function openPendingOrder() {
+    setPendingDirection("BUY");
+    setPendingLimitPrice((Number(quote.ask) - 1).toFixed(2));
+    setPendingOrderError("");
+    setShowPendingOrder(true);
+    loadPendingOrders().catch(() => {
+      setPendingOrderError("Pending orders are not available yet. Please try again after the backend is updated.");
+    });
+  }
+
+  function selectPendingDirection(direction: "BUY" | "SELL") {
+    setPendingDirection(direction);
+    setPendingLimitPrice(
+      direction === "BUY"
+        ? (Number(quote.ask) - 1).toFixed(2)
+        : (Number(quote.bid) + 1).toFixed(2),
+    );
+  }
+
+  async function submitPendingOrder() {
+    const limitPrice = Number(pendingLimitPrice);
+    if (!Number.isFinite(limitPrice) || limitPrice <= 0) {
+      setPendingOrderError("Enter a valid limit price.");
+      return;
+    }
+    if (pendingDirection === "BUY" && limitPrice >= Number(quote.ask)) {
+      setPendingOrderError("Buy Limit price must be below the current Ask.");
+      return;
+    }
+    if (pendingDirection === "SELL" && limitPrice <= Number(quote.bid)) {
+      setPendingOrderError("Sell Limit price must be above the current Bid.");
+      return;
+    }
+    setPendingOrderError("");
+    try {
+      const response = await authenticatedFetch("/api/pending-orders", {
+        method: "POST",
+        body: JSON.stringify({
+          direction: pendingDirection,
+          volume,
+          limit_price: pendingLimitPrice,
+        }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(typeof body?.detail === "string" ? body.detail : "Pending order was rejected.");
+      }
+      await loadPendingOrders();
+      await refresh();
+    } catch (reason) {
+      setPendingOrderError(reason instanceof Error ? reason.message : "Unable to place pending order.");
+    }
+  }
+
+  async function cancelPendingOrder(orderId: number) {
+    setPendingOrderError("");
+    try {
+      const response = await authenticatedFetch(`/api/pending-orders/${orderId}`, { method: "DELETE" });
+      if (!response.ok) throw new Error("Pending order could not be cancelled.");
+      await loadPendingOrders();
+    } catch (reason) {
+      setPendingOrderError(reason instanceof Error ? reason.message : "Unable to cancel pending order.");
+    }
+  }
+
   const title = tab === "Trade" ? "Trade" : tab;
   const floating = positions.reduce((sum, position) => sum + Number(position.floatingPnl), 0);
+  const marketButtonColor = quoteDirection === "down" ? "bg-[#e05b61]" : "bg-[#3482e6]";
+  const pendingPriceIsValid = pendingDirection === "BUY"
+    ? Number(pendingLimitPrice) < Number(quote.ask)
+    : Number(pendingLimitPrice) > Number(quote.bid);
+  const closedCommission = history.reduce((sum, trade) => sum + Number(trade.commission || 0), 0);
+  const realizedPnl = Number(account.realizedPnl ?? history.reduce((sum, trade) => sum + Number(trade.netPnl), 0));
+  const historyProfit = realizedPnl + closedCommission;
+  const historyDeposit = Number(account.balance) - realizedPnl;
+  const historyOrderRows: HistoryOrder[] = [
+    ...history.flatMap((trade) => [
+      {
+        id: `trade-${trade.id}-open`,
+        symbol: trade.symbol,
+        direction: trade.direction,
+        volume: trade.volume,
+        price: trade.entryPrice,
+        timestamp: trade.openedAt,
+      },
+      {
+        id: `trade-${trade.id}-close`,
+        symbol: trade.symbol,
+        direction: reverseDirection(trade.direction),
+        volume: trade.volume,
+        price: trade.exitPrice,
+        timestamp: trade.closedAt,
+      },
+    ]),
+    ...positions.map((position) => ({
+      id: `position-${position.id}-open`,
+      symbol: position.symbol,
+      direction: position.direction,
+      volume: position.volume,
+      price: position.entryPrice,
+      timestamp: position.openedAt,
+    })),
+  ].sort((a, b) => historyTime(a.timestamp) - historyTime(b.timestamp));
+  const historyDealRows: HistoryDeal[] = [
+    {
+      id: "initial-balance",
+      timestamp: account.createdAt,
+      event: "balance" as const,
+      amount: String(historyDeposit),
+    },
+    ...history.flatMap((trade) => [
+      {
+        id: `trade-${trade.id}-in`,
+        symbol: trade.symbol,
+        direction: trade.direction,
+        volume: trade.volume,
+        price: trade.entryPrice,
+        timestamp: trade.openedAt,
+        event: "in" as const,
+      },
+      {
+        id: `trade-${trade.id}-out`,
+        symbol: trade.symbol,
+        direction: reverseDirection(trade.direction),
+        volume: trade.volume,
+        price: trade.exitPrice,
+        timestamp: trade.closedAt,
+        event: "out" as const,
+        profit: trade.netPnl,
+      },
+    ]),
+    ...positions.map((position) => ({
+      id: `position-${position.id}-in`,
+      symbol: position.symbol,
+      direction: position.direction,
+      volume: position.volume,
+      price: position.entryPrice,
+      timestamp: position.openedAt,
+      event: "in" as const,
+    })),
+  ].sort((a, b) => historyTime(a.timestamp) - historyTime(b.timestamp));
+  if (historyNewestFirst) {
+    historyOrderRows.reverse();
+    historyDealRows.reverse();
+  }
+  const historyPositions = historyNewestFirst ? [...history] : [...history].reverse();
 
   return (
-    <main className="min-h-screen bg-white pb-[76px] text-[#111111]">
-      <header className="flex h-[68px] items-center justify-between px-4 sm:px-6">
-        <div className="flex min-w-0 items-center gap-4">
+    <main className="relative min-h-screen bg-white pb-[76px] text-[#111111]">
+      <header className={`relative flex items-center px-4 sm:px-6 ${tab === "Charts" ? "h-[68px]" : "h-[68px] justify-between"}`}>
+        <div className={`flex min-w-0 items-center ${tab === "Charts" ? "" : "gap-4"}`}>
           <button aria-label="Open menu" className="text-[#333333]"><Menu size={25} /></button>
-          <div className="leading-tight">
+          {tab !== "Charts" && <div className="leading-tight">
             <p className="text-[17px]">{title}</p>
             {tab === "Trade" && <p className="text-[15px] text-[#6394d9]">{money(String(floating))} USD</p>}
-          </div>
+            {tab === "History" && <p className="text-[15px] text-[#777777]">All symbols</p>}
+          </div>}
         </div>
-        <div className="flex items-center gap-5 text-[#454545]">
-          {tab === "Charts" ? (
+        {tab === "Charts" ? (
+          <nav aria-label="Chart tools" className="ml-3 flex min-w-0 flex-1 items-center justify-around text-[#333333]">
+            <button
+              aria-label={crosshairEnabled ? "Hide crosshair" : "Show crosshair"}
+              aria-pressed={crosshairEnabled}
+              onClick={() => setCrosshairEnabled((enabled) => !enabled)}
+              className={`grid h-10 w-9 place-items-center rounded ${crosshairEnabled ? "text-[#4388d5]" : "text-[#333333]"}`}
+            >
+              <CrosshairToolIcon />
+            </button>
+            <button
+              aria-label="Indicators menu"
+              aria-expanded={chartMenu === "indicators"}
+              onClick={() => setChartMenu((menu) => menu === "indicators" ? null : "indicators")}
+              className={`grid h-10 w-9 place-items-center rounded ${showMovingAverage ? "text-[#4388d5]" : "text-[#333333]"}`}
+            >
+              <IndicatorIcon />
+            </button>
+            <button
+              aria-label="Timeframe menu"
+              aria-expanded={chartMenu === "timeframe"}
+              onClick={() => setChartMenu((menu) => menu === "timeframe" ? null : "timeframe")}
+              className="h-10 min-w-9 rounded px-1 text-[17px] font-semibold"
+            >
+              {chartTimeframe}
+            </button>
+            <button
+              aria-label="Chart type menu"
+              aria-expanded={chartMenu === "style"}
+              onClick={() => setChartMenu((menu) => menu === "style" ? null : "style")}
+              className="grid h-10 w-9 place-items-center rounded"
+            >
+              <ChartTypeIcon chartStyle={chartStyle} />
+            </button>
+            <button
+              aria-label="Buy or sell limit order"
+              title="Pending limit order"
+              onClick={openPendingOrder}
+              className="grid h-10 w-9 place-items-center rounded"
+            >
+              <ChartObjectsIcon />
+            </button>
+          </nav>
+        ) : (
+          <div className="flex items-center gap-5 text-[#454545]">
+            {account.role === "admin" && <a href="/admin/" aria-label="Admin panel" title="Admin panel"><ShieldCheck size={23} /></a>}
+            {tab === "History" ? (
             <>
-              <button aria-label="Crosshair" className="text-[#454545]"><Crosshair size={24} /></button>
-              <button aria-label="Indicators" className="text-[#454545]"><LineChart size={23} /></button>
-              <button aria-label="Chart options" className="text-[#454545]"><Orbit size={23} /></button>
+              <button aria-label="Refresh history" onClick={() => void refresh()} className="text-[#454545]">
+                <span className="relative grid h-7 w-7 place-items-center">
+                  <RefreshCw size={25} />
+                  <span className="absolute bg-white px-px text-[11px] font-bold leading-none">$</span>
+                </span>
+              </button>
+              <button aria-label="Sort history" onClick={() => setHistoryNewestFirst((newestFirst) => !newestFirst)} className="text-[#454545]"><ArrowDownUp size={24} /></button>
+              <button aria-label="History date filter" className="text-[#454545]"><CalendarDays size={24} /></button>
             </>
           ) : (
             <>
@@ -344,7 +744,45 @@ export default function Home() {
               <button aria-label="New order" onClick={() => { setTab("Trade"); setShowOrder(true); }} className="text-[#454545]"><PlusSquare size={25} /></button>
             </>
           )}
-        </div>
+          </div>
+        )}
+        {tab === "Charts" && chartMenu && (
+          <div className="absolute right-3 top-[58px] z-30 min-w-44 rounded-lg border border-[#d6d6d6] bg-white py-1 shadow-lg">
+            {chartMenu === "timeframe" && (Object.keys(timeframeSeconds) as ChartTimeframe[]).map((timeframe) => (
+              <button
+                key={timeframe}
+                onClick={() => { setChartTimeframe(timeframe); setChartMenu(null); }}
+                className={`flex h-10 w-full items-center justify-between px-4 text-left text-sm ${chartTimeframe === timeframe ? "font-semibold text-[#347fc2]" : "text-[#333]"}`}
+              >
+                {timeframe}
+                {chartTimeframe === timeframe && <span aria-hidden="true">✓</span>}
+              </button>
+            ))}
+            {chartMenu === "indicators" && (
+              <button
+                onClick={() => setShowMovingAverage((visible) => !visible)}
+                className="flex h-11 w-full items-center justify-between gap-5 px-4 text-left text-sm text-[#333]"
+              >
+                <span>Moving Average (20)</span>
+                <span aria-hidden="true">{showMovingAverage ? "✓" : ""}</span>
+              </button>
+            )}
+            {chartMenu === "style" && ([
+              ["candles", "Candlesticks"],
+              ["bars", "Bars"],
+              ["line", "Line"],
+            ] as const).map(([style, label]) => (
+              <button
+                key={style}
+                onClick={() => { setChartStyle(style); setChartMenu(null); }}
+                className={`flex h-10 w-full items-center justify-between px-4 text-left text-sm ${chartStyle === style ? "font-semibold text-[#347fc2]" : "text-[#333]"}`}
+              >
+                {label}
+                {chartStyle === style && <span aria-hidden="true">✓</span>}
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
       {tab === "Trade" && (
@@ -393,7 +831,7 @@ export default function Home() {
       {tab === "Charts" && (
         <section>
           <div className="grid h-[63px] grid-cols-[1fr_0.82fr_1fr] border-y border-[#d9d9d9] text-white">
-            <button onClick={() => void trade("SELL")} className="flex flex-col justify-center bg-[#3482e6] px-2 text-left leading-tight">
+            <button aria-label={`Instant Sell at ${Number(quote.bid).toFixed(2)}`} onClick={() => void trade("SELL")} className={`flex flex-col justify-center ${marketButtonColor} px-2 text-left leading-tight transition-colors duration-200`}>
               <span className="text-[11px]">SELL</span><strong className="text-[20px] tabular-nums">{Number(quote.bid).toFixed(2)}</strong>
             </button>
             <div className="flex items-center justify-center gap-3 bg-white text-[#222]">
@@ -401,35 +839,26 @@ export default function Home() {
               <input aria-label="Trade volume" value={volume} onChange={(event) => setVolume(event.target.value)} className="w-12 bg-transparent text-center text-[17px] outline-none" />
               <button aria-label="Increase volume" onClick={() => setVolume((Number(volume) + 0.01).toFixed(2))} className="text-[22px] leading-none">⌃</button>
             </div>
-            <button onClick={() => void trade("BUY")} className="flex flex-col justify-center bg-[#3482e6] px-2 text-right leading-tight">
+            <button aria-label={`Instant Buy at ${Number(quote.ask).toFixed(2)}`} onClick={() => void trade("BUY")} className={`flex flex-col justify-center ${marketButtonColor} px-2 text-right leading-tight transition-colors duration-200`}>
               <span className="text-[11px]">BUY</span><strong className="text-[20px] tabular-nums">{Number(quote.ask).toFixed(2)}</strong>
             </button>
           </div>
-          <div className="flex h-12 items-center justify-between border-b border-[#d8d8d8] px-3 text-[#444]">
-            <div className="flex items-center gap-5">
-              <button aria-label="Chart crosshair"><Crosshair size={21} /></button>
-              <button aria-label="Indicators"><LineChart size={22} /></button>
-              <select aria-label="Chart timeframe" className="bg-white px-1 text-[17px] font-medium">
-                <option>M1</option><option>M5</option><option>M15</option><option>M30</option><option>H1</option><option>H4</option><option>D1</option>
-              </select>
-            </div>
-            <div className="flex items-center gap-4 text-[#3883dc]">
-              <button aria-label="Chart display mode"><Orbit size={22} /></button>
-              <button aria-label="Chart options"><Ellipsis size={24} /></button>
-            </div>
-          </div>
           <div className="relative">
             <div className="pointer-events-none absolute left-2 top-3 z-10 text-[14px] leading-5">
-              <p><strong className="text-[#1873ca]">XAUUSD</strong><span className="text-[#888]"> ▾ M1</span></p>
+              <p className="flex items-center gap-1">
+                <strong className="text-[#1873ca]">XAUUSD</strong>
+                <span aria-hidden="true" className="inline-block translate-y-px border-x-[3px] border-t-[5px] border-x-transparent border-t-[#d85a61]" />
+                <span className="ml-1 text-[#333]">{chartTimeframe}</span>
+              </p>
               <p className="text-[#222]">Gold vs US Dollar</p>
-              <p className="mt-1 text-[10px] text-[#8a8a8a]">{quote.mode}</p>
             </div>
-            <MarketChart quote={quote} />
-          </div>
-          <div className="flex justify-between border-t border-[#dedede] px-3 py-2 text-[13px] text-[#555]">
-            <span>Bid <b className="text-[#3e8b81]">{Number(quote.bid).toFixed(2)}</b></span>
-            <span>Ask <b className="text-[#d45b62]">{Number(quote.ask).toFixed(2)}</b></span>
-            <span>Spread <b className="text-[#333]">{Number(quote.spread).toFixed(2)}</b></span>
+            <MarketChart
+              quote={quote}
+              timeframe={chartTimeframe}
+              chartStyle={chartStyle}
+              crosshairEnabled={crosshairEnabled}
+              showMovingAverage={showMovingAverage}
+            />
           </div>
         </section>
       )}
@@ -448,15 +877,130 @@ export default function Home() {
       )}
 
       {tab === "History" && (
-        <section>
-          <div className="flex h-12 items-center bg-[#ededed] px-4 text-[15px] font-semibold text-[#777]">History</div>
-          {history.map((trade) => (
-            <article key={trade.id} className="flex items-center justify-between border-b border-[#dedede] px-4 py-3">
-              <div><p className="font-bold">{trade.symbol}, <span className={trade.direction === "BUY" ? "text-[#6498e4]" : "text-[#d7747b]"}>{trade.direction.toLowerCase()} {trade.volume}</span></p><p className="text-sm text-[#999]">{trade.entryPrice} → {trade.exitPrice}</p></div>
-              <strong className={Number(trade.netPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}>{money(trade.netPnl)}</strong>
-            </article>
-          ))}
-          {history.length === 0 && <p className="px-4 py-6 text-sm text-[#888]">No closed trades yet.</p>}
+        <section className="pb-4">
+          <div role="tablist" aria-label="History type" className="grid h-[58px] grid-cols-3 border-b border-[#e5e5e5]">
+            {(["POSITIONS", "ORDERS", "DEALS"] as const).map((name) => (
+              <button
+                key={name}
+                role="tab"
+                aria-selected={historyTab === name}
+                onClick={() => setHistoryTab(name)}
+                className={`border-b-[3px] pt-1 text-[15px] font-medium ${historyTab === name ? "border-[#3984d8] text-[#111111]" : "border-transparent text-[#777777]"}`}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+
+          {historyTab === "ORDERS" ? (
+            <>
+              <div className="border-b border-[#e3e3e3] px-4 py-3">
+                {[
+                  ["Filled:", historyOrderRows.length.toLocaleString("en-US")],
+                  ["Canceled:", "0"],
+                  ["Total:", historyOrderRows.length.toLocaleString("en-US")],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex h-11 items-center text-[16px] font-semibold">
+                    <span className="shrink-0">{label}</span>
+                    <span className="mx-3 min-w-2 flex-1 border-b border-dotted border-[#d1d1d1]" />
+                    <span className="shrink-0 tabular-nums">{value}</span>
+                  </div>
+                ))}
+              </div>
+              {historyOrderRows.map((order) => (
+                <article key={order.id} className="flex min-h-[76px] items-center justify-between border-b border-[#dedede] px-4 py-2">
+                  <div className="min-w-0">
+                    <p className="text-[16px] font-bold">
+                      {order.symbol}, <span className={order.direction === "BUY" ? "text-[#347fc2]" : "text-[#b64c49]"}>{order.direction.toLowerCase()}</span>
+                    </p>
+                    <p className="text-[14px] font-semibold text-[#858585]">{order.volume} / {order.volume} at {Number(order.price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                  </div>
+                  <div className="ml-3 shrink-0 text-right">
+                    <p className="text-[14px] text-[#888888]">{historyDate(order.timestamp)}</p>
+                    <p className="text-[14px] font-semibold text-[#888888]">FILLED</p>
+                  </div>
+                </article>
+              ))}
+              {historyOrderRows.length === 0 && <p className="px-4 py-6 text-sm text-[#888888]">No orders yet.</p>}
+            </>
+          ) : (
+            <>
+              <div className="border-b border-[#e3e3e3] px-4 py-3">
+                {[
+                  ["Profit:", money(String(historyProfit)), "text-[#2674bf]"],
+                  ["Deposit", money(String(historyDeposit)), "text-[#111111]"],
+                  ["Swap:", "0.00", "text-[#111111]"],
+                  ["Commission:", money(String(closedCommission)), "text-[#111111]"],
+                  ["Balance:", money(account.balance), "text-[#111111]"],
+                ].map(([label, value, color]) => (
+                  <div key={label} className="flex h-11 items-center text-[16px] font-semibold">
+                    <span className="shrink-0">{label}</span>
+                    <span className="mx-3 min-w-2 flex-1 border-b border-dotted border-[#d1d1d1]" />
+                    <span className={`shrink-0 tabular-nums ${color}`}>{value}</span>
+                  </div>
+                ))}
+              </div>
+
+              {historyTab === "POSITIONS" ? (
+                <>
+                  <article className="flex min-h-[76px] items-center justify-between border-b border-[#dedede] px-4 py-2">
+                    <div className="min-w-0">
+                      <p className="text-[16px] font-bold">Balance</p>
+                      <p className="text-[14px] font-semibold text-[#858585]">MT5 Virtual Money deposit</p>
+                    </div>
+                    <div className="ml-3 shrink-0 text-right">
+                      <p className="text-[14px] text-[#888888]">{historyDate(account.createdAt)}</p>
+                      <p className="text-[15px] font-semibold text-[#347fc2]">{money(String(historyDeposit))}</p>
+                    </div>
+                  </article>
+                  {historyPositions.map((trade) => (
+                    <article key={trade.id} className="flex min-h-[76px] items-center justify-between border-b border-[#dedede] px-4 py-2">
+                      <div className="min-w-0">
+                        <p className="text-[16px] font-bold">
+                          {trade.symbol}, <span className={trade.direction === "BUY" ? "text-[#347fc2]" : "text-[#b64c49]"}>{trade.direction.toLowerCase()} {trade.volume}</span>
+                        </p>
+                        <p className="text-[14px] font-semibold text-[#858585]">{Number(trade.entryPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })} ↗ {Number(trade.exitPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
+                      </div>
+                      <div className="ml-3 shrink-0 text-right">
+                        <p className="text-[14px] text-[#888888]">{historyDate(trade.closedAt)}</p>
+                        <p className={`text-[15px] font-semibold ${Number(trade.netPnl) >= 0 ? "text-[#347fc2]" : "text-[#a84340]"}`}>{money(trade.netPnl)}</p>
+                      </div>
+                    </article>
+                  ))}
+                  {history.length === 0 && <p className="px-4 py-5 text-sm text-[#888888]">No closed positions yet.</p>}
+                </>
+              ) : (
+                <>
+                  {historyDealRows.map((deal) => deal.event === "balance" ? (
+                    <article key={deal.id} className="flex min-h-[76px] items-center justify-between border-b border-[#dedede] px-4 py-2">
+                      <div className="min-w-0">
+                        <p className="text-[16px] font-bold">Balance</p>
+                        <p className="text-[14px] font-semibold text-[#858585]">MT5 Virtual Money deposit</p>
+                      </div>
+                      <div className="ml-3 shrink-0 text-right">
+                        <p className="text-[14px] text-[#888888]">{historyDate(deal.timestamp)}</p>
+                        <p className="text-[15px] font-semibold text-[#347fc2]">{money(deal.amount)}</p>
+                      </div>
+                    </article>
+                  ) : (
+                    <article key={deal.id} className="flex min-h-[76px] items-center justify-between border-b border-[#dedede] px-4 py-2">
+                      <div className="min-w-0">
+                        <p className="text-[16px] font-bold">
+                          {deal.symbol}, <span className={deal.direction === "BUY" ? "text-[#347fc2]" : "text-[#b64c49]"}>{deal.direction?.toLowerCase()}, {deal.event}</span>
+                        </p>
+                        <p className="text-[14px] font-semibold text-[#858585]">{Number(deal.volume).toLocaleString("en-US", { minimumFractionDigits: 2 })} at {Number(deal.price).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
+                      </div>
+                      <div className="ml-3 shrink-0 text-right">
+                        <p className="text-[14px] text-[#888888]">{historyDate(deal.timestamp)}</p>
+                        {deal.profit !== undefined && <p className={`text-[15px] font-semibold ${Number(deal.profit) >= 0 ? "text-[#347fc2]" : "text-[#a84340]"}`}>{money(deal.profit)}</p>}
+                      </div>
+                    </article>
+                  ))}
+                  {historyDealRows.length === 1 && <p className="px-4 py-5 text-sm text-[#888888]">No deals yet.</p>}
+                </>
+              )}
+            </>
+          )}
         </section>
       )}
 
@@ -465,6 +1009,84 @@ export default function Home() {
       )}
 
       {error && <div role="alert" className="mx-4 mt-4 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+
+      {showPendingOrder && (
+        <div className="fixed inset-0 z-30 flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setShowPendingOrder(false)}>
+          <section className="max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-[#ddd] bg-white p-5 text-[#111] sm:rounded-xl" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-5 flex items-center justify-between">
+              <div>
+                <h2 className="font-semibold">Pending limit order</h2>
+                <p className="mt-1 text-xs text-[#888]">XAUUSD · paper trading</p>
+              </div>
+              <button onClick={() => setShowPendingOrder(false)} className="text-sm text-[#777]">Done</button>
+            </div>
+
+            <div className="mb-4 grid grid-cols-2 gap-2">
+              {(["BUY", "SELL"] as const).map((direction) => (
+                <button
+                  key={direction}
+                  aria-pressed={pendingDirection === direction}
+                  onClick={() => selectPendingDirection(direction)}
+                  className={`h-11 rounded font-semibold ${pendingDirection === direction ? direction === "BUY" ? "bg-[#3482e6] text-white" : "bg-[#e05b61] text-white" : "border border-[#ddd] text-[#555]"}`}
+                >
+                  {direction} LIMIT
+                </button>
+              ))}
+            </div>
+
+            <label htmlFor="pending-volume" className="mb-2 block text-sm text-[#666]">Volume (lots)</label>
+            <input
+              id="pending-volume"
+              type="number"
+              min="0.01"
+              max="100"
+              step="0.01"
+              value={volume}
+              onChange={(event) => setVolume(event.target.value)}
+              className="mb-4 h-11 w-full rounded border border-[#ccc] bg-white px-3 text-[#111]"
+            />
+            <label htmlFor="pending-price" className="mb-2 block text-sm text-[#666]">Limit price</label>
+            <input
+              id="pending-price"
+              type="number"
+              min="0.01"
+              step="0.01"
+              value={pendingLimitPrice}
+              onChange={(event) => setPendingLimitPrice(event.target.value)}
+              className="mb-2 h-11 w-full rounded border border-[#ccc] bg-white px-3 text-[#111]"
+            />
+            <p className="mb-4 text-xs text-[#777]">
+              {pendingDirection === "BUY"
+                ? `Triggers when Ask reaches ${Number(pendingLimitPrice).toFixed(2)} or lower.`
+                : `Triggers when Bid reaches ${Number(pendingLimitPrice).toFixed(2)} or higher.`}
+            </p>
+            {pendingOrderError && <p role="alert" className="mb-3 rounded bg-red-50 p-2 text-sm text-red-700">{pendingOrderError}</p>}
+            <button
+              onClick={() => void submitPendingOrder()}
+              className={`mb-5 h-12 w-full rounded font-semibold text-white ${pendingPriceIsValid ? pendingDirection === "BUY" ? "bg-[#3482e6]" : "bg-[#e05b61]" : "bg-[#999]"}`}
+            >
+              Place {pendingDirection === "BUY" ? "Buy" : "Sell"} Limit
+            </button>
+
+            <div className="border-t border-[#e5e5e5] pt-3">
+              <h3 className="mb-2 text-sm font-semibold">Open pending orders</h3>
+              {pendingOrders.length === 0 ? (
+                <p className="py-2 text-sm text-[#888]">No pending orders.</p>
+              ) : pendingOrders.map((order) => (
+                <article key={order.id} className="flex items-center justify-between border-b border-[#eee] py-3">
+                  <div>
+                    <p className={`text-sm font-semibold ${order.direction === "BUY" ? "text-[#347fc2]" : "text-[#b64c49]"}`}>
+                      {order.direction} LIMIT {order.volume} XAUUSD
+                    </p>
+                    <p className="text-xs text-[#888]">@ {Number(order.limitPrice).toFixed(2)}</p>
+                  </div>
+                  <button onClick={() => void cancelPendingOrder(order.id)} className="px-2 py-1 text-sm text-[#777]">Cancel</button>
+                </article>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
 
       {showOrder && (
         <div className="fixed inset-0 z-20 flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setShowOrder(false)}>

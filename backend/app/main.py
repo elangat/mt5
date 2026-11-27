@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import random
@@ -8,6 +9,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
+from uuid import uuid4
 
 import jwt
 from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
@@ -16,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, init_db
-from app.models import BotInstance, LedgerEntry, Position, TradingAccount, User
+from app.models import AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
 from app.trading_bot import (
     confirmed_momentum_signal,
     entry_batch_size,
@@ -81,6 +83,12 @@ class TradeRequest(BaseModel):
     take_profit: Decimal | None = None
 
 
+class PendingOrderRequest(BaseModel):
+    direction: Literal["BUY", "SELL"]
+    volume: Decimal = Field(gt=0, le=100)
+    limit_price: Decimal = Field(gt=0)
+
+
 class LedgerRequest(BaseModel):
     amount: Decimal = Field(gt=0)
     idempotency_key: str
@@ -88,6 +96,24 @@ class LedgerRequest(BaseModel):
 
 class BotControlRequest(BaseModel):
     enabled: bool
+
+
+class BalanceAdjustmentRequest(BaseModel):
+    direction: Literal["ADD", "SUBTRACT"]
+    amount: Decimal = Field(gt=0)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class HistoryEditRequest(BaseModel):
+    direction: Literal["BUY", "SELL"]
+    volume: Decimal = Field(gt=0, le=100)
+    entry_price: Decimal = Field(gt=0)
+    exit_price: Decimal = Field(gt=0)
+    commission: Decimal = Field(ge=0)
+    net_pnl: Decimal
+    opened_at: datetime
+    closed_at: datetime
+    reason: str = Field(min_length=1, max_length=500)
 
 
 def db_session() -> Session:
@@ -128,6 +154,54 @@ def current_user(authorization: str | None) -> User:
     if not user or not user.active:
         raise HTTPException(status_code=401, detail="Account unavailable")
     return user
+
+
+def require_admin(authorization: str | None) -> User:
+    user = current_user(authorization)
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user
+
+
+def normalize_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def admin_position_snapshot(position: Position) -> dict:
+    return {
+        "direction": position.direction,
+        "volume": str(position.volume),
+        "entryPrice": str(position.entry_price),
+        "exitPrice": str(position.exit_price) if position.exit_price is not None else None,
+        "commission": str(position.commission),
+        "netPnl": str(position.realized_pnl),
+        "openedAt": position.opened_at.isoformat() if position.opened_at else None,
+        "closedAt": position.closed_at.isoformat() if position.closed_at else None,
+    }
+
+
+def create_admin_audit(
+    admin: User,
+    account_id: int,
+    entity_type: str,
+    entity_id: int,
+    action: str,
+    reason: str,
+    before: dict,
+    after: dict,
+) -> AdminAuditEntry:
+    return AdminAuditEntry(
+        admin_user_id=admin.id,
+        account_id=account_id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        action=action,
+        reason=reason,
+        before_json=json.dumps(before, sort_keys=True),
+        after_json=json.dumps(after, sort_keys=True),
+    )
 
 
 def quote() -> dict:
@@ -499,9 +573,12 @@ def account(authorization: str | None = Header(default=None)):
         "accountType": "PAPER",
         "currency": acct.currency,
         "balance": str(acct.balance),
+        "createdAt": user.created_at.isoformat(),
+        "email": user.email,
         "equity": str(equity),
         "floatingPnl": str(floating),
         "realizedPnl": str(acct.realized_pnl),
+        "role": user.role,
         "usedMargin": str(used_margin),
         "freeMargin": str(free_margin),
         "marginLevel": str(margin_level) if margin_level is not None else None,
@@ -646,6 +723,127 @@ def open_order(request: TradeRequest, authorization: str | None = Header(default
     return result
 
 
+def pending_order_response(order: PendingOrder) -> dict:
+    return {
+        "id": order.id,
+        "symbol": order.symbol,
+        "direction": order.direction,
+        "orderType": f"{order.direction}_LIMIT",
+        "volume": str(order.volume),
+        "limitPrice": str(order.limit_price),
+        "status": order.status,
+        "createdAt": order.created_at.isoformat(),
+    }
+
+
+@app.get("/api/pending-orders")
+def list_pending_orders(authorization: str | None = Header(default=None)):
+    user = current_user(authorization)
+    db = db_session()
+    account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+    orders = db.query(PendingOrder).filter(
+        PendingOrder.account_id == account.id,
+        PendingOrder.status == "PENDING",
+    ).order_by(PendingOrder.created_at.desc(), PendingOrder.id.desc()).all()
+    result = [pending_order_response(order) for order in orders]
+    db.close()
+    return result
+
+
+@app.post("/api/pending-orders")
+def place_pending_order(
+    request: PendingOrderRequest,
+    authorization: str | None = Header(default=None),
+):
+    user = current_user(authorization)
+    current = quote()
+    bid = Decimal(current["bid"])
+    ask = Decimal(current["ask"])
+    if request.direction == "BUY" and request.limit_price >= ask:
+        raise HTTPException(status_code=422, detail="A Buy Limit price must be below the current Ask.")
+    if request.direction == "SELL" and request.limit_price <= bid:
+        raise HTTPException(status_code=422, detail="A Sell Limit price must be above the current Bid.")
+
+    db = db_session()
+    account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+    order = PendingOrder(
+        account_id=account.id,
+        direction=request.direction,
+        volume=request.volume,
+        limit_price=request.limit_price,
+    )
+    db.add(order)
+    db.commit()
+    db.refresh(order)
+    result = pending_order_response(order)
+    db.close()
+    return result
+
+
+@app.delete("/api/pending-orders/{order_id}")
+def cancel_pending_order(order_id: int, authorization: str | None = Header(default=None)):
+    user = current_user(authorization)
+    db = db_session()
+    account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+    order = db.query(PendingOrder).filter(
+        PendingOrder.id == order_id,
+        PendingOrder.account_id == account.id,
+    ).first()
+    if order is None:
+        db.close()
+        raise HTTPException(status_code=404, detail="Pending order not found")
+    if order.status != "PENDING":
+        db.close()
+        raise HTTPException(status_code=409, detail="Pending order is no longer active")
+    order.status = "CANCELLED"
+    db.commit()
+    db.close()
+    return {"id": order_id, "status": "CANCELLED"}
+
+
+def process_pending_orders() -> None:
+    db = db_session()
+    try:
+        current = quote()
+        bid = Decimal(current["bid"])
+        ask = Decimal(current["ask"])
+        orders = db.query(PendingOrder).filter(PendingOrder.status == "PENDING").all()
+        for order in orders:
+            triggered = (
+                ask <= order.limit_price
+                if order.direction == "BUY"
+                else bid >= order.limit_price
+            )
+            if not triggered:
+                continue
+            execution = (
+                min(order.limit_price, ask + SLIPPAGE)
+                if order.direction == "BUY"
+                else max(order.limit_price, bid - SLIPPAGE)
+            )
+            position = Position(
+                account_id=order.account_id,
+                symbol=order.symbol,
+                direction=order.direction,
+                volume=order.volume,
+                entry_price=execution,
+                commission=COMMISSION_PER_LOT * order.volume,
+                execution_source="MANUAL",
+            )
+            db.add(position)
+            db.flush()
+            order.status = "EXECUTED"
+            order.execution_price = execution
+            order.position_id = position.id
+            order.executed_at = utc_now_naive()
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Pending order execution cycle failed")
+    finally:
+        db.close()
+
+
 @app.post("/api/positions/{position_id}/close")
 def close_position(position_id: int, authorization: str | None = Header(default=None)):
     user = current_user(authorization)
@@ -675,11 +873,206 @@ def history(authorization: str | None = Header(default=None)):
         "volume": str(row.volume),
         "entryPrice": str(row.entry_price),
         "exitPrice": str(row.exit_price),
+        "commission": str(row.commission),
         "netPnl": str(row.realized_pnl),
+        "openedAt": row.opened_at.isoformat() if row.opened_at else None,
         "closedAt": row.closed_at.isoformat() if row.closed_at else None,
     } for row in rows]
     db.close()
     return result
+
+
+@app.get("/api/admin/accounts")
+def admin_accounts(authorization: str | None = Header(default=None)):
+    require_admin(authorization)
+    db = db_session()
+    try:
+        rows = db.query(TradingAccount, User).join(User, TradingAccount.user_id == User.id).order_by(TradingAccount.id).all()
+        return [{
+            "accountId": account.id,
+            "userId": user.id,
+            "email": user.email,
+            "name": user.name,
+            "currency": account.currency,
+            "balance": str(account.balance),
+            "realizedPnl": str(account.realized_pnl),
+        } for account, user in rows]
+    finally:
+        db.close()
+
+
+@app.get("/api/admin/accounts/{account_id}/history")
+def admin_account_history(account_id: int, authorization: str | None = Header(default=None)):
+    require_admin(authorization)
+    db = db_session()
+    try:
+        account = db.get(TradingAccount, account_id)
+        if not account:
+            raise HTTPException(status_code=404, detail="Account not found")
+        positions = db.query(Position).filter(
+            Position.account_id == account_id,
+        ).order_by(Position.opened_at.desc(), Position.id.desc()).all()
+        ledger = db.query(LedgerEntry).filter(
+            LedgerEntry.account_id == account_id,
+        ).order_by(LedgerEntry.created_at.desc(), LedgerEntry.id.desc()).limit(100).all()
+        audit_entries = db.query(AdminAuditEntry).filter(
+            AdminAuditEntry.account_id == account_id,
+        ).order_by(AdminAuditEntry.created_at.desc(), AdminAuditEntry.id.desc()).limit(100).all()
+        return {
+            "positions": [{
+                "id": position.id,
+                "symbol": position.symbol,
+                "status": position.status,
+                **admin_position_snapshot(position),
+            } for position in positions],
+            "ledger": [{
+                "id": entry.id,
+                "type": entry.transaction_type,
+                "amount": str(entry.amount),
+                "balanceAfter": str(entry.balance_after),
+                "createdAt": entry.created_at.isoformat(),
+            } for entry in ledger],
+            "auditTrail": [{
+                "id": entry.id,
+                "adminUserId": entry.admin_user_id,
+                "entityType": entry.entity_type,
+                "entityId": entry.entity_id,
+                "action": entry.action,
+                "reason": entry.reason,
+                "before": json.loads(entry.before_json) if entry.before_json else None,
+                "after": json.loads(entry.after_json),
+                "createdAt": entry.created_at.isoformat(),
+            } for entry in audit_entries],
+        }
+    finally:
+        db.close()
+
+
+@app.post("/api/admin/accounts/{account_id}/balance-adjustments")
+def admin_adjust_balance(
+    account_id: int,
+    request: BalanceAdjustmentRequest,
+    authorization: str | None = Header(default=None),
+):
+    admin = require_admin(authorization)
+    amount = money_value(request.amount)
+    reason = request.reason.strip()
+    if amount <= 0:
+        raise HTTPException(status_code=422, detail="Adjustment must be at least 0.01")
+    if not reason:
+        raise HTTPException(status_code=422, detail="A reason is required")
+
+    db = db_session()
+    try:
+        account = db.get(TradingAccount, account_id)
+        if not account:
+            raise HTTPException(status_code=404, detail="Account not found")
+        signed_amount = amount if request.direction == "ADD" else -amount
+        next_balance = money_value(account.balance + signed_amount)
+        if next_balance < 0:
+            raise HTTPException(status_code=422, detail="Adjustment cannot make the balance negative")
+
+        before = {"balance": str(account.balance)}
+        account.balance = next_balance
+        transaction_type = f"ADMIN BALANCE {request.direction}"
+        db.add(LedgerEntry(
+            account_id=account.id,
+            transaction_type=transaction_type,
+            amount=signed_amount,
+            balance_after=next_balance,
+            idempotency_key=f"admin-balance-{uuid4().hex}",
+        ))
+        db.add(create_admin_audit(
+            admin,
+            account.id,
+            "balance",
+            account.id,
+            "BALANCE_ADJUSTMENT",
+            reason,
+            before,
+            {"balance": str(next_balance), "amount": str(signed_amount), "type": transaction_type},
+        ))
+        db.commit()
+        return {"accountId": account.id, "balance": str(account.balance), "adjustment": str(signed_amount)}
+    finally:
+        db.close()
+
+
+@app.patch("/api/admin/positions/{position_id}")
+def admin_edit_history(
+    position_id: int,
+    request: HistoryEditRequest,
+    authorization: str | None = Header(default=None),
+):
+    admin = require_admin(authorization)
+    reason = request.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="A reason is required")
+    opened_at = normalize_datetime(request.opened_at)
+    closed_at = normalize_datetime(request.closed_at)
+    if closed_at <= opened_at:
+        raise HTTPException(status_code=422, detail="Close time must be after open time")
+
+    volume = request.volume.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    entry_price = request.entry_price.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
+    exit_price = request.exit_price.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
+    commission = money_value(request.commission)
+    net_pnl = money_value(request.net_pnl)
+    if volume <= 0:
+        raise HTTPException(status_code=422, detail="Volume must be at least 0.01")
+
+    db = db_session()
+    try:
+        position = db.get(Position, position_id)
+        if not position or position.status != "CLOSED" or position.closed_at is None:
+            raise HTTPException(status_code=404, detail="Closed position not found")
+        account = db.get(TradingAccount, position.account_id)
+        if not account:
+            raise HTTPException(status_code=404, detail="Account not found")
+
+        before = admin_position_snapshot(position)
+        pnl_delta = net_pnl - position.realized_pnl
+        next_balance = money_value(account.balance + pnl_delta)
+        if next_balance < 0:
+            raise HTTPException(status_code=422, detail="History correction cannot make the balance negative")
+
+        position.direction = request.direction
+        position.volume = volume
+        position.entry_price = entry_price
+        position.exit_price = exit_price
+        position.commission = commission
+        position.realized_pnl = net_pnl
+        position.opened_at = opened_at
+        position.closed_at = closed_at
+        account.balance = next_balance
+        account.realized_pnl += pnl_delta
+
+        if pnl_delta:
+            db.add(LedgerEntry(
+                account_id=account.id,
+                transaction_type="ADMIN HISTORY CORRECTION",
+                amount=pnl_delta,
+                balance_after=next_balance,
+                idempotency_key=f"admin-history-{uuid4().hex}",
+            ))
+        after = admin_position_snapshot(position)
+        db.add(create_admin_audit(
+            admin,
+            account.id,
+            "position",
+            position.id,
+            "HISTORY_EDIT",
+            reason,
+            before,
+            after,
+        ))
+        db.commit()
+        return {
+            "position": {"id": position.id, "symbol": position.symbol, "status": position.status, **after},
+            "balance": str(account.balance),
+        }
+    finally:
+        db.close()
 
 
 @app.websocket("/ws")
@@ -699,6 +1092,7 @@ async def demo_feed() -> None:
         change = Decimal(str(random.uniform(-0.18, 0.18)))
         mid_price = max(Decimal("3000"), mid_price + change)
         recent_prices.append(mid_price)
+        process_pending_orders()
         await asyncio.sleep(1)
 
 
