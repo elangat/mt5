@@ -13,3 +13,11 @@ services:
         generateValue: true
       - key: CORS_ORIGINS
         value: http://localhost:3000,https://localhost,capacitor://localhost
+  - type: web
+    name: mt5-web
+    runtime: static
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: ./frontend/out
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        value: https://mt5-76i7.onrender.com

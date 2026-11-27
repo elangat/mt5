@@ -19,9 +19,13 @@ The backend accepts `DATABASE_URL` and uses SQLite by default for local developm
 
 The API runs the paper-bot loop in the service process. The current Render blueprint uses the Free plan, which may sleep after inactivity and pause the bot. Upgrade to an always-on plan if continuous background trading is required; review its cost before upgrading.
 
-The Render URL serves the backend API, not the web dashboard. Its root shows API status; `/api/health` is the health check and `/docs` lists the API endpoints. Deploy the dashboard separately to Vercel or package it with Capacitor for Android.
+The Render API URL serves the backend only. Its root shows API status; `/api/health` is the health check and `/docs` lists the API endpoints.
 
-## 3. Deploy the web frontend to Vercel
+## 3. Deploy the web frontend to Render
+
+The Blueprint also defines a free static site named `mt5-web`. It builds `frontend` and sets `NEXT_PUBLIC_API_URL` to the Render API. After the site is created, add its exact HTTPS origin to the API's `CORS_ORIGINS`, then redeploy the API. The web app registers a demo account and polls the API while open, keeping a Free API service active; the bot worker runs in the API process.
+
+## 4. Deploy the web frontend to Vercel (optional)
 
 1. Import the GitHub repository into Vercel and set the project root directory to `frontend`.
 2. Set `NEXT_PUBLIC_API_URL` to the HTTPS URL of the Render API, for example `https://mt5-api.onrender.com`.
@@ -30,7 +34,7 @@ The Render URL serves the backend API, not the web dashboard. Its root shows API
 
 `NEXT_PUBLIC_API_URL` is embedded when the frontend is built, so update it and rebuild when the API URL changes.
 
-## 4. Build the Android APK
+## 5. Build the Android APK
 
 The Capacitor Android project is under `frontend/android`.
 
