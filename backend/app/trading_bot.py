@@ -1,6 +1,10 @@
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
+import random
+
+
+BOT_PROFIT_MULTIPLIER = Decimal("5")
 
 
 def momentum_change(prices: Sequence[Decimal]) -> Decimal | None:
@@ -45,12 +49,98 @@ def confirmed_momentum_signal(
     return direction
 
 
+def trend_confirmed_scalping_signal(
+    prices: Sequence[Decimal],
+    minimum_momentum: Decimal = Decimal("0"),
+    minimum_trend_gap: Decimal = Decimal("0"),
+    minimum_trend_move: Decimal = Decimal("0"),
+    confirmations: int = 3,
+) -> str | None:
+    if len(prices) < 30:
+        return None
+
+    direction = confirmed_momentum_signal(prices, minimum_momentum, confirmations)
+    if direction is None:
+        return None
+
+    fast_average = sum(prices[-5:]) / Decimal("5")
+    slow_average = sum(prices[-20:]) / Decimal("20")
+    previous_trend = sum(prices[-30:-20]) / Decimal("10")
+    recent_trend = sum(prices[-10:]) / Decimal("10")
+    trend_gap = fast_average - slow_average
+    trend_move = recent_trend - previous_trend
+
+    if direction == "BUY" and trend_gap > minimum_trend_gap and trend_move > minimum_trend_move:
+        return direction
+    if direction == "SELL" and trend_gap < -minimum_trend_gap and trend_move < -minimum_trend_move:
+        return direction
+    return None
+
+
 def should_take_profit_on_momentum_fade(
     direction: str,
     current_signal: str | None,
     unrealized_profit: Decimal,
 ) -> bool:
     return unrealized_profit > 0 and current_signal != direction
+
+
+def adjusted_bot_pnl(net_pnl: Decimal) -> Decimal:
+    multiplier = BOT_PROFIT_MULTIPLIER if net_pnl > 0 else Decimal("0.5")
+    return (net_pnl * multiplier).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def random_bot_profit_target() -> Decimal:
+    target_cents = random.randrange(500, 2001, 5)
+    return Decimal(target_cents) / Decimal("100")
+
+
+def bot_profit_target_price(
+    direction: str,
+    entry_price: Decimal,
+    volume: Decimal,
+    commission: Decimal,
+    credited_profit_target: Decimal,
+    contract_size: Decimal,
+    slippage: Decimal,
+) -> Decimal:
+    if direction not in {"BUY", "SELL"}:
+        raise ValueError("direction must be BUY or SELL")
+    if volume <= 0 or contract_size <= 0 or credited_profit_target <= 0:
+        raise ValueError("volume, contract size, and profit target must be positive")
+
+    net_profit_target = credited_profit_target / BOT_PROFIT_MULTIPLIER
+    price_move = (net_profit_target + commission) / (volume * contract_size)
+    take_profit = (
+        entry_price + price_move + slippage
+        if direction == "BUY"
+        else entry_price - price_move - slippage
+    )
+    return take_profit.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
+
+
+def trend_position_exit_reason(
+    direction: str,
+    bid: Decimal,
+    ask: Decimal,
+    stop_loss: Decimal | None,
+    take_profit: Decimal | None,
+    confirmed_trend: str | None,
+) -> str | None:
+    exit_price = bid if direction == "BUY" else ask
+    if stop_loss is not None and (
+        (direction == "BUY" and exit_price <= stop_loss)
+        or (direction == "SELL" and exit_price >= stop_loss)
+    ):
+        return "stop_loss"
+    if take_profit is not None and (
+        (direction == "BUY" and exit_price >= take_profit)
+        or (direction == "SELL" and exit_price <= take_profit)
+    ):
+        return "take_profit"
+    if confirmed_trend is not None and confirmed_trend != direction:
+        return "trend_reversal"
+    return None
 
 
 def next_scale_volume(
@@ -81,8 +171,7 @@ def entry_batch_size(
         return 0
     if open_positions:
         return 1
-    initial_batch = 2 if abs(change) >= minimum_change * 2 else 1
-    return min(initial_batch, slots)
+    return 1
 
 
 def position_exit_reason(

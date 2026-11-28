@@ -57,11 +57,11 @@ Balance adjustments are written to the account ledger and admin audit trail. Clo
 
 The Capacitor Android project is under `frontend/android`.
 
-1. Set `NEXT_PUBLIC_API_URL` to the deployed Render API URL in the build environment.
+1. The Android app defaults to `https://mt5-76i7.onrender.com`. Set `NEXT_PUBLIC_API_URL` in the build environment to override it if the API is deployed at a different URL.
 2. From `frontend`, run `npm run android:sync`. This builds the static site and copies it into the Android project.
-3. Run `npm run android:open`, then use Android Studio to build and sign the APK.
+3. Build a debug APK with `cd android && gradlew.bat assembleDebug` on Windows, or `./gradlew assembleDebug` on macOS/Linux. The build requires JDK 21 and Android SDK platform 36.
 
-An Android SDK and Java/Android Studio installation are required to produce the APK. The current development environment does not have those tools installed. The APK bundles the frontend, but still requires the Render API and Supabase database to be available.
+The APK bundles the frontend, but still requires an internet connection and the Render API and Supabase database to be available. The API's `CORS_ORIGINS` must include the Android WebView origin (`https://localhost`) and the deployed web frontend origin.
 
 ## Local configuration
 

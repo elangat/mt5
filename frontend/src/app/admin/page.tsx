@@ -59,7 +59,7 @@ type EditForm = {
   reason: string;
 };
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API = process.env.NEXT_PUBLIC_API_URL || "https://mt5-76i7.onrender.com";
 
 async function apiRequest<T>(token: string, path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API}${path}`, {

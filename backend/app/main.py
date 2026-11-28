@@ -20,13 +20,14 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal, init_db
 from app.models import AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
 from app.trading_bot import (
-    confirmed_momentum_signal,
+    adjusted_bot_pnl,
+    bot_profit_target_price,
     entry_batch_size,
     momentum_change,
-    momentum_signal,
     next_scale_volume,
-    position_exit_reason,
-    should_take_profit_on_momentum_fade,
+    random_bot_profit_target,
+    trend_confirmed_scalping_signal,
+    trend_position_exit_reason,
 )
 
 JWT_SECRET = os.getenv("JWT_SECRET", "development-only-change-me")
@@ -36,11 +37,12 @@ COMMISSION_PER_LOT = Decimal(os.getenv("XAUUSD_COMMISSION", "1.00"))
 BOT_VOLUME = Decimal(os.getenv("BOT_VOLUME", "0.01"))
 BOT_MAX_OPEN_POSITIONS = min(max(int(os.getenv("BOT_MAX_OPEN_POSITIONS", "5")), 1), 5)
 BOT_MIN_MOMENTUM = Decimal(os.getenv("BOT_MIN_MOMENTUM", "0.05"))
+BOT_MIN_TREND_GAP = Decimal(os.getenv("BOT_MIN_TREND_GAP", "0.10"))
+BOT_MIN_TREND_MOVE = Decimal(os.getenv("BOT_MIN_TREND_MOVE", "0.20"))
+BOT_MAX_SPREAD = Decimal(os.getenv("BOT_MAX_SPREAD", "0.40"))
 BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "8"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
-BOT_TARGET_DISTANCE = Decimal(os.getenv("BOT_TARGET_DISTANCE", "1.20"))
 BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "20"))
-BOT_MAX_DURATION_SECONDS = int(os.getenv("BOT_MAX_DURATION_SECONDS", "30"))
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 CORS_ORIGINS = [
@@ -258,13 +260,22 @@ def create_virtual_close(
     current = quote()
     bid = Decimal(current["bid"])
     ask = Decimal(current["ask"])
-    exit_price = bid - SLIPPAGE if position.direction == "BUY" else ask + SLIPPAGE
+    if bot is not None and reason == "take_profit" and position.take_profit is not None:
+        exit_price = (
+            position.take_profit - SLIPPAGE
+            if position.direction == "BUY"
+            else position.take_profit + SLIPPAGE
+        )
+    else:
+        exit_price = bid - SLIPPAGE if position.direction == "BUY" else ask + SLIPPAGE
     raw_pnl = (
         (exit_price - position.entry_price)
         if position.direction == "BUY"
         else (position.entry_price - exit_price)
     ) * position.volume * CONTRACT_SIZE
     pnl = money_value(raw_pnl - position.commission)
+    if bot is not None:
+        pnl = adjusted_bot_pnl(pnl)
     position.status = "CLOSED"
     position.exit_price = exit_price
     position.realized_pnl = pnl
@@ -292,6 +303,8 @@ def ensure_bot_instances() -> None:
             bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).first()
             if bot is None:
                 db.add(BotInstance(account_id=account.id, enabled=True))
+            elif bot.strategy in {"Short-term momentum demo", "Trend-confirmed scalping demo"}:
+                bot.strategy = "Trend-following demo"
         db.commit()
     finally:
         db.close()
@@ -305,8 +318,12 @@ def process_bot_cycle() -> None:
     bid = Decimal(current["bid"])
     ask = Decimal(current["ask"])
     prices = list(recent_prices)
-    current_signal = momentum_signal(prices, BOT_MIN_MOMENTUM)
-    confirmed_direction = confirmed_momentum_signal(prices, BOT_MIN_MOMENTUM)
+    confirmed_direction = trend_confirmed_scalping_signal(
+        prices,
+        BOT_MIN_MOMENTUM,
+        BOT_MIN_TREND_GAP,
+        BOT_MIN_TREND_MOVE,
+    )
     db = db_session()
     try:
         instances = db.query(BotInstance).all()
@@ -321,22 +338,14 @@ def process_bot_cycle() -> None:
             for position in open_positions:
                 if position.execution_source != "BOT":
                     continue
-                reason = position_exit_reason(
+                reason = trend_position_exit_reason(
                     position.direction,
                     bid,
                     ask,
                     position.stop_loss,
                     position.take_profit,
-                    position.opened_at,
-                    now,
-                    timedelta(seconds=BOT_MAX_DURATION_SECONDS),
+                    confirmed_direction,
                 )
-                if reason is None and should_take_profit_on_momentum_fade(
-                    position.direction,
-                    current_signal,
-                    position_mark_to_market(position, bid, ask),
-                ):
-                    reason = "momentum_faded"
                 if reason:
                     create_virtual_close(db, account, position, reason, bot)
 
@@ -364,9 +373,13 @@ def process_bot_cycle() -> None:
                 continue
             if any(position.execution_source != "BOT" for position in open_positions):
                 continue
+            if Decimal(current["spread"]) > BOT_MAX_SPREAD:
+                bot.status_message = "Waiting: spread exceeds trend limit"
+                continue
             price_change = momentum_change(prices)
             direction = confirmed_direction
             if direction is None:
+                bot.status_message = "Waiting for trend and momentum alignment"
                 continue
             if any(position.direction != direction for position in open_positions):
                 continue
@@ -449,8 +462,17 @@ def process_bot_cycle() -> None:
                 continue
             batch_size = len(planned_volumes)
             stop_loss = execution - BOT_STOP_DISTANCE if direction == "BUY" else execution + BOT_STOP_DISTANCE
-            take_profit = execution + BOT_TARGET_DISTANCE if direction == "BUY" else execution - BOT_TARGET_DISTANCE
             for volume in planned_volumes:
+                commission = COMMISSION_PER_LOT * volume
+                take_profit = bot_profit_target_price(
+                    direction,
+                    execution,
+                    volume,
+                    commission,
+                    random_bot_profit_target(),
+                    CONTRACT_SIZE,
+                    SLIPPAGE,
+                )
                 db.add(Position(
                     account_id=account.id,
                     symbol="XAUUSD",
@@ -459,7 +481,7 @@ def process_bot_cycle() -> None:
                     entry_price=execution,
                     stop_loss=stop_loss,
                     take_profit=take_profit,
-                    commission=COMMISSION_PER_LOT * volume,
+                    commission=commission,
                     execution_source="BOT",
                 ))
             bot.last_trade_at = now

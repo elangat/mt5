@@ -91,7 +91,7 @@ class BotInstance(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey("trading_accounts.id"), unique=True, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    strategy: Mapped[str] = mapped_column(String(64), default="Short-term momentum demo")
+    strategy: Mapped[str] = mapped_column(String(64), default="Trend-following demo")
     status_message: Mapped[str] = mapped_column(String(255), default="Running in paper mode")
     last_trade_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     cooldown_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

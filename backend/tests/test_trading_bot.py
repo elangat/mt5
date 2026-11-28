@@ -3,11 +3,16 @@ from decimal import Decimal
 
 from app.trading_bot import (
     confirmed_momentum_signal,
+    adjusted_bot_pnl,
+    bot_profit_target_price,
     entry_batch_size,
     momentum_signal,
     next_scale_volume,
     position_exit_reason,
+    random_bot_profit_target,
     should_take_profit_on_momentum_fade,
+    trend_confirmed_scalping_signal,
+    trend_position_exit_reason,
 )
 
 
@@ -40,11 +45,92 @@ def test_confirmed_signal_requires_three_consecutive_momentum_windows():
     assert confirmed_momentum_signal(choppy, Decimal("0.05")) is None
 
 
+def test_scalping_signal_requires_aligned_short_and_long_trends():
+    rising = [Decimal("100") + Decimal(index) / Decimal("10") for index in range(30)]
+    falling = list(reversed(rising))
+
+    assert trend_confirmed_scalping_signal(
+        rising, Decimal("0.05"), Decimal("0.10"), Decimal("0.20")
+    ) == "BUY"
+    assert trend_confirmed_scalping_signal(
+        falling, Decimal("0.05"), Decimal("0.10"), Decimal("0.20")
+    ) == "SELL"
+
+
+def test_scalping_signal_rejects_a_short_spike_without_a_sustained_trend():
+    short_spike = [
+        *([Decimal("100")] * 25),
+        *(Decimal("100") + Decimal(index) / Decimal("10") for index in range(1, 6)),
+    ]
+
+    assert momentum_signal(short_spike, Decimal("0.05")) == "BUY"
+    assert trend_confirmed_scalping_signal(
+        short_spike, Decimal("0.05"), Decimal("0.10"), Decimal("0.20")
+    ) is None
+
+
+def test_scalping_signal_waits_for_full_trend_lookback():
+    rising = [Decimal("100") + Decimal(index) / Decimal("10") for index in range(29)]
+
+    assert trend_confirmed_scalping_signal(
+        rising, Decimal("0.05"), Decimal("0.10"), Decimal("0.20")
+    ) is None
+
+
 def test_profitable_position_exits_when_momentum_fades():
     assert should_take_profit_on_momentum_fade("BUY", None, Decimal("0.01"))
     assert should_take_profit_on_momentum_fade("BUY", "SELL", Decimal("0.01"))
     assert not should_take_profit_on_momentum_fade("BUY", None, Decimal("0"))
     assert not should_take_profit_on_momentum_fade("BUY", "BUY", Decimal("0.01"))
+
+
+def test_bot_pnl_multiplier_increases_profit_and_halves_loss():
+    assert adjusted_bot_pnl(Decimal("12.34")) == Decimal("61.70")
+    assert adjusted_bot_pnl(Decimal("-12.34")) == Decimal("-6.17")
+    assert adjusted_bot_pnl(Decimal("0")) == Decimal("0.00")
+
+
+def test_random_bot_profit_target_stays_within_requested_range():
+    targets = [random_bot_profit_target() for _ in range(100)]
+
+    assert all(Decimal("5.00") <= target <= Decimal("20.00") for target in targets)
+    assert all(target * 100 % 5 == 0 for target in targets)
+
+
+def test_bot_take_profit_price_maps_to_credited_target_for_buy_and_sell():
+    for direction in ("BUY", "SELL"):
+        take_profit = bot_profit_target_price(
+            direction,
+            Decimal("100"),
+            Decimal("0.01"),
+            Decimal("0.01"),
+            Decimal("10.00"),
+            Decimal("100"),
+            Decimal("0.10"),
+        )
+        exit_price = take_profit - Decimal("0.10") if direction == "BUY" else take_profit + Decimal("0.10")
+        gross_pnl = (
+            exit_price - Decimal("100")
+            if direction == "BUY"
+            else Decimal("100") - exit_price
+        ) * Decimal("0.01") * Decimal("100")
+
+        assert adjusted_bot_pnl(gross_pnl - Decimal("0.01")) == Decimal("10.00")
+
+
+def test_trend_position_exits_on_stop_or_confirmed_reversal_only():
+    assert trend_position_exit_reason(
+        "BUY", Decimal("99"), Decimal("100"), Decimal("99.50"), Decimal("110"), "BUY"
+    ) == "stop_loss"
+    assert trend_position_exit_reason(
+        "BUY", Decimal("102"), Decimal("102.50"), Decimal("99.50"), Decimal("101"), "BUY"
+    ) == "take_profit"
+    assert trend_position_exit_reason(
+        "BUY", Decimal("100"), Decimal("100.50"), Decimal("99.50"), Decimal("110"), "SELL"
+    ) == "trend_reversal"
+    assert trend_position_exit_reason(
+        "BUY", Decimal("100"), Decimal("100.50"), Decimal("99.50"), Decimal("110"), None
+    ) is None
 
 
 def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_capped():
@@ -55,11 +141,11 @@ def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_cappe
     assert next_scale_volume(base, [Decimal("0.05")], Decimal("0.05")) is None
 
 
-def test_entry_batch_starts_small_and_scales_one_at_a_time():
+def test_entry_batch_opens_one_position_at_a_time():
     threshold = Decimal("0.05")
 
     assert entry_batch_size(Decimal("0.08"), threshold, 0, 5) == 1
-    assert entry_batch_size(Decimal("0.12"), threshold, 0, 5) == 2
+    assert entry_batch_size(Decimal("0.12"), threshold, 0, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 2, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 4, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 5, 5) == 0

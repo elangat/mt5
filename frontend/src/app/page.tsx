@@ -96,7 +96,7 @@ type PendingOrder = {
   createdAt: string;
 };
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API = process.env.NEXT_PUBLIC_API_URL || "https://mt5-76i7.onrender.com";
 const timeframeSeconds: Record<ChartTimeframe, number> = {
   M1: 60,
   M5: 300,
