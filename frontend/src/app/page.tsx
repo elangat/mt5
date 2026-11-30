@@ -95,14 +95,6 @@ type PendingOrder = {
   limitPrice: string;
   createdAt: string;
 };
-type BotStatus = {
-  enabled: boolean;
-  statusMessage: string;
-  openPositions: number;
-  tradesToday: number;
-  dailyPnl: string;
-};
-
 const API = process.env.NEXT_PUBLIC_API_URL || "https://mt5-76i7.onrender.com";
 const timeframeSeconds: Record<ChartTimeframe, number> = {
   M1: 60,
@@ -441,9 +433,6 @@ export default function Home() {
   });
   const [positions, setPositions] = useState<Position[]>([]);
   const [history, setHistory] = useState<Trade[]>([]);
-  const [botStatus, setBotStatus] = useState<BotStatus | null>(null);
-  const [botControlPending, setBotControlPending] = useState(false);
-  const [botControlError, setBotControlError] = useState("");
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
   const [volume, setVolume] = useState("0.10");
   const [showOrder, setShowOrder] = useState(false);
@@ -495,13 +484,12 @@ export default function Home() {
         refreshFailureLogged.current = false;
         return;
       }
-      const [accountResponse, positionResponse, historyResponse, botStatusResponse] = await Promise.all([
+      const [accountResponse, positionResponse, historyResponse] = await Promise.all([
         authenticatedFetch("/api/account"),
         authenticatedFetch("/api/positions"),
         authenticatedFetch("/api/history"),
-        authenticatedFetch("/api/bot/status"),
       ]);
-      const responses = [accountResponse, positionResponse, historyResponse, botStatusResponse];
+      const responses = [accountResponse, positionResponse, historyResponse];
       if (responses.some((response) => response.status === 401)) {
         invalidateSession(token);
         refreshFailureLogged.current = false;
@@ -513,7 +501,6 @@ export default function Home() {
       setAccount(await accountResponse.json());
       setPositions(await positionResponse.json());
       setHistory(await historyResponse.json());
-      setBotStatus(await botStatusResponse.json());
       refreshFailureLogged.current = false;
     } catch (reason) {
       if (!refreshFailureLogged.current) {
@@ -637,31 +624,6 @@ export default function Home() {
     } catch (reason) {
       console.error("Paper order failed.", reason);
       setError(reason instanceof Error ? reason.message : "Unable to place the paper order. Please try again.");
-    }
-  }
-
-  async function setBotEnabled(enabled: boolean) {
-    if (!token) return;
-    setBotControlPending(true);
-    setBotControlError("");
-    try {
-      const response = await authenticatedFetch("/api/bot/control", {
-        method: "POST",
-        body: JSON.stringify({ enabled }),
-      });
-      if (response.status === 401) {
-        invalidateSession(token);
-        return;
-      }
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(typeof body?.detail === "string" ? body.detail : "Bot setting could not be updated.");
-      }
-      await refresh();
-    } catch (reason) {
-      setBotControlError(reason instanceof Error ? reason.message : "Bot setting could not be updated.");
-    } finally {
-      setBotControlPending(false);
     }
   }
 
@@ -946,32 +908,6 @@ export default function Home() {
 
       {tab === "Trade" && (
         <div>
-          <section className="mx-4 mt-3 rounded-lg border border-[#dedede] bg-white p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold">Automatic paper bot</h2>
-                <p className={`mt-1 text-xs font-medium ${botStatus?.enabled ? "text-[#267a58]" : "text-[#8b5a2b]"}`}>
-                  {botStatus ? botStatus.enabled ? "Running" : "Paused" : "Checking status…"}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void setBotEnabled(!botStatus?.enabled)}
-                disabled={!botStatus || botControlPending || (!botStatus.enabled && botStatus.statusMessage === "Paused by daily loss protection")}
-                className="min-w-[88px] rounded bg-[#397fc8] px-3 py-2 text-xs font-semibold text-white disabled:bg-[#aaa]"
-              >
-                {botControlPending ? "Updating…" : botStatus?.enabled ? "Pause bot" : botStatus?.statusMessage === "Paused by daily loss protection" ? "Daily limit" : "Start bot"}
-              </button>
-            </div>
-            <p className="mt-2 text-xs text-[#666]">{botStatus?.statusMessage ?? "Waiting for bot status."}</p>
-            {botStatus && (
-              <p className="mt-1 text-xs text-[#777]">
-                {botStatus.openPositions}/5 bot positions · {botStatus.tradesToday} closed today · P/L {money(botStatus.dailyPnl)}
-              </p>
-            )}
-            {botControlError && <p role="alert" className="mt-2 text-xs text-red-700">{botControlError}</p>}
-          </section>
-
           <section className="px-4 pb-4 pt-3 sm:px-6">
             {[
               ["Balance:", account.balance],
