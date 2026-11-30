@@ -183,9 +183,7 @@ def entry_batch_size(
     slots = max(0, min(maximum_positions, 5) - open_positions)
     if slots == 0:
         return 0
-    if open_positions:
-        return 1
-    return 1
+    return slots if open_positions else 1
 
 
 def position_exit_reason(

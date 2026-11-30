@@ -478,6 +478,7 @@ def process_bot_cycle() -> None:
                     margin_limit_reached = True
                     break
                 planned_volumes.append(volume)
+                last_bot_volume = volume
             if not planned_volumes:
                 if risk_limit_reached:
                     bot.status_message = "Trade skipped: virtual risk limit"

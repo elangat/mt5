@@ -89,28 +89,25 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
 
         main.mid_price = Decimal("3574.50")
         set_rising_prices(main.mid_price)
-        for expected_count in (2, 3, 4, 5):
-            db = test_sessions()
-            bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
-            bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-                seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
-            )
-            db.commit()
-            db.close()
+        db = test_sessions()
+        bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
+        bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+            seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
+        )
+        db.commit()
+        db.close()
 
-            main.process_bot_cycle()
-            db = test_sessions()
-            positions = db.query(Position).filter(
-                Position.account_id == account_id,
-                Position.status == "OPEN",
-            ).order_by(Position.id).all()
-            db.close()
-            assert len(positions) == expected_count
-            assert [position.volume for position in positions] == [
-                *(Decimal(volume) for volume in ("0.01", "0.02", "0.03", "0.04", "0.05")[:expected_count])
-            ]
-            main.mid_price += Decimal("0.60")
-            set_rising_prices(main.mid_price)
+        main.process_bot_cycle()
+        db = test_sessions()
+        positions = db.query(Position).filter(
+            Position.account_id == account_id,
+            Position.status == "OPEN",
+        ).order_by(Position.id).all()
+        db.close()
+        assert len(positions) == 5
+        assert [position.volume for position in positions] == [
+            Decimal(volume) for volume in ("0.01", "0.02", "0.03", "0.04", "0.05")
+        ]
 
         db = test_sessions()
         bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
