@@ -1,6 +1,6 @@
-# Aurum Simulator
+# Meta Trader Ghost
 
-Aurum is an original XAUUSD paper-trading terminal. It uses a clearly labelled demonstration market feed until a real provider adapter is configured. It never executes broker orders or real payments.
+Meta Trader Ghost is an original XAUUSD paper-trading terminal. It uses a clearly labelled demonstration market feed until a real provider adapter is configured. It never executes broker orders or real payments.
 
 New and existing demo accounts start with the paper bot enabled. Entries require three consecutive momentum confirmations. The bot opens one or two initial positions, then scales in only while the open basket is profitable, increasing each new lot gradually under a stop-risk limit and a five-position cap. Profitable positions can close when momentum fades; stop-loss, take-profit, timeout, and daily loss protections remain active.
 

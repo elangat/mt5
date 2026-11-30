@@ -267,7 +267,7 @@ export default function AdminPage() {
       <div className="mx-auto max-w-6xl">
         <header className="mb-6 flex items-start justify-between gap-4">
           <div>
-            <p className="text-sm font-semibold uppercase tracking-wide text-[#397fc8]">Aurum Simulator</p>
+            <p className="text-sm font-semibold uppercase tracking-wide text-[#397fc8]">Meta Trader Ghost</p>
             <h1 className="mt-1 text-2xl font-bold">Admin panel</h1>
             <p className="mt-1 text-sm text-[#68717b]">Manage paper accounts and maintain an audit trail.</p>
           </div>

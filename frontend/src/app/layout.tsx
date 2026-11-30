@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Aurum Simulator",
+  title: "Meta Trader Ghost",
   description: "XAUUSD paper-trading simulator",
 };
 

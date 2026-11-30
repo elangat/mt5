@@ -8,7 +8,7 @@ def test_root_reports_api_health_and_docs_links():
 
     assert response.status_code == 200
     assert response.json() == {
-        "service": "Aurum Simulator",
+        "service": "Meta Trader Ghost",
         "status": "ok",
         "health": "/api/health",
         "docs": "/docs",

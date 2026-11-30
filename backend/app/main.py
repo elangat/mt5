@@ -62,7 +62,7 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 
-app = FastAPI(title="Aurum Simulator", version="0.1.0")
+app = FastAPI(title="Meta Trader Ghost", version="0.1.0")
 logger = logging.getLogger("aurum.paper_bot")
 app.add_middleware(
     CORSMiddleware,
