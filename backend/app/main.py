@@ -15,12 +15,14 @@ import jwt
 from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, init_db
 from app.models import AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
 from app.trading_bot import (
     adjusted_bot_pnl,
+    bot_hold_duration_seconds,
     bot_profit_target_price,
     entry_batch_size,
     momentum_change,
@@ -44,7 +46,10 @@ BOT_MAX_SPREAD = Decimal(os.getenv("BOT_MAX_SPREAD", "0.40"))
 BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "8"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
 BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "20"))
-BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "30"))
+BOT_MIN_HOLD_SECONDS = int(os.getenv("BOT_MIN_HOLD_SECONDS", "30"))
+BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "45"))
+if BOT_MIN_HOLD_SECONDS < 1 or BOT_MAX_HOLD_SECONDS < BOT_MIN_HOLD_SECONDS:
+    raise ValueError("Bot hold duration configuration must be a positive, ordered range")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = 0.25
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
@@ -349,7 +354,11 @@ def process_bot_cycle() -> None:
                     position.take_profit,
                     position.opened_at,
                     now,
-                    timedelta(seconds=BOT_MAX_HOLD_SECONDS),
+                    timedelta(seconds=bot_hold_duration_seconds(
+                        position.id,
+                        BOT_MIN_HOLD_SECONDS,
+                        BOT_MAX_HOLD_SECONDS,
+                    )),
                 )
                 if reason is None:
                     reason = trend_position_exit_reason(
@@ -384,8 +393,10 @@ def process_bot_cycle() -> None:
             ).all()
 
             if bot.cooldown_until and bot.cooldown_until > now:
+                bot.status_message = "Waiting: re-entry cooldown"
                 continue
             if any(position.execution_source != "BOT" for position in open_positions):
+                bot.status_message = "Waiting: close manual positions before bot entries"
                 continue
             if Decimal(current["spread"]) > BOT_MAX_SPREAD:
                 bot.status_message = "Waiting: spread exceeds trend limit"
@@ -396,13 +407,16 @@ def process_bot_cycle() -> None:
                 bot.status_message = "Waiting for trend and momentum alignment"
                 continue
             if any(position.direction != direction for position in open_positions):
+                bot.status_message = "Waiting: existing bot positions have opposite direction"
                 continue
             if open_positions and bot.last_trade_at and now - bot.last_trade_at < timedelta(seconds=BOT_ADD_COOLDOWN_SECONDS):
+                bot.status_message = "Waiting: add-on cooldown"
                 continue
             if open_positions and sum(
                 (position_mark_to_market(position, bid, ask) for position in open_positions),
                 Decimal("0"),
             ) <= 0:
+                bot.status_message = "Waiting: open bot positions must be profitable before scaling in"
                 continue
 
             execution = ask + SLIPPAGE if direction == "BUY" else bid - SLIPPAGE
@@ -632,11 +646,15 @@ def bot_status(authorization: str | None = Header(default=None)):
         account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
         bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).one()
         start_of_day = utc_now_naive().replace(hour=0, minute=0, second=0, microsecond=0)
-        closed_today = db.query(Position).filter(
+        closed_today_count, closed_today_pnl = db.query(
+            func.count(Position.id),
+            func.coalesce(func.sum(Position.realized_pnl), Decimal("0")),
+        ).filter(
             Position.account_id == account.id,
+            Position.execution_source == "BOT",
             Position.status == "CLOSED",
             Position.closed_at >= start_of_day,
-        ).all()
+        ).one()
         return {
             "enabled": bot.enabled,
             "status": "RUNNING" if bot.enabled else "STOPPED",
@@ -644,10 +662,11 @@ def bot_status(authorization: str | None = Header(default=None)):
             "strategy": bot.strategy,
             "statusMessage": bot.status_message,
             "lastTradeAt": bot.last_trade_at.isoformat() if bot.last_trade_at else None,
-            "tradesToday": len(closed_today),
-            "dailyPnl": str(sum((position.realized_pnl for position in closed_today), Decimal("0"))),
+            "tradesToday": closed_today_count,
+            "dailyPnl": str(closed_today_pnl),
             "openPositions": db.query(Position).filter(
                 Position.account_id == account.id,
+                Position.execution_source == "BOT",
                 Position.status == "OPEN",
             ).count(),
         }

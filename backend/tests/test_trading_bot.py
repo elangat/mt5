@@ -4,6 +4,7 @@ from decimal import Decimal
 from app.trading_bot import (
     confirmed_momentum_signal,
     adjusted_bot_pnl,
+    bot_hold_duration_seconds,
     bot_profit_target_price,
     entry_batch_size,
     momentum_signal,
@@ -14,6 +15,14 @@ from app.trading_bot import (
     trend_confirmed_scalping_signal,
     trend_position_exit_reason,
 )
+
+
+def test_bot_hold_duration_is_stable_per_position_and_within_requested_range():
+    durations = [bot_hold_duration_seconds(position_id) for position_id in range(1, 101)]
+
+    assert all(30 <= duration <= 45 for duration in durations)
+    assert len(set(durations)) > 1
+    assert bot_hold_duration_seconds(42) == bot_hold_duration_seconds(42)
 
 
 def test_momentum_signal_waits_until_it_has_enough_ticks():

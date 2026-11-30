@@ -95,6 +95,13 @@ type PendingOrder = {
   limitPrice: string;
   createdAt: string;
 };
+type BotStatus = {
+  enabled: boolean;
+  statusMessage: string;
+  openPositions: number;
+  tradesToday: number;
+  dailyPnl: string;
+};
 
 const API = process.env.NEXT_PUBLIC_API_URL || "https://mt5-76i7.onrender.com";
 const timeframeSeconds: Record<ChartTimeframe, number> = {
@@ -191,6 +198,29 @@ function LineChartStyleIcon() {
       <circle cx="10" cy="11" r="1.6" fill="currentColor" />
       <circle cx="15" cy="14" r="1.6" fill="currentColor" />
       <circle cx="20" cy="7" r="1.6" fill="currentColor" />
+    </svg>
+  );
+}
+
+function MessagesTabIcon() {
+  return (
+    <span aria-hidden="true" className="relative grid h-8 w-8 place-items-center">
+      <svg viewBox="0 0 32 32" className="h-8 w-8" fill="none" stroke="currentColor" strokeWidth="2.7" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M8 4.5h13.25a4 4 0 0 1 4 4v5.75a4 4 0 0 1-4 4H15l-5 4v-4H8a4 4 0 0 1-4-4V8.5a4 4 0 0 1 4-4Z" />
+        <path d="M14.75 12h8.5a4 4 0 0 1 4 4v5.5a4 4 0 0 1-4 4H21v3l-5-3h-1.25a4 4 0 0 1-4-4v-3.25" />
+      </svg>
+      <span className="absolute right-0 top-0 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#db5662] px-1 text-[10px] font-semibold leading-none text-white">2</span>
+    </span>
+  );
+}
+
+function TradeTabIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m5 18 5.5-6.5 3.2 3.2L20 7" />
+      <circle cx="5" cy="18" r="3" fill="currentColor" stroke="none" />
+      <circle cx="10.5" cy="11.5" r="2.6" fill="currentColor" stroke="none" />
+      <circle cx="20" cy="7" r="4" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -411,6 +441,9 @@ export default function Home() {
   });
   const [positions, setPositions] = useState<Position[]>([]);
   const [history, setHistory] = useState<Trade[]>([]);
+  const [botStatus, setBotStatus] = useState<BotStatus | null>(null);
+  const [botControlPending, setBotControlPending] = useState(false);
+  const [botControlError, setBotControlError] = useState("");
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
   const [volume, setVolume] = useState("0.10");
   const [showOrder, setShowOrder] = useState(false);
@@ -462,12 +495,13 @@ export default function Home() {
         refreshFailureLogged.current = false;
         return;
       }
-      const [accountResponse, positionResponse, historyResponse] = await Promise.all([
+      const [accountResponse, positionResponse, historyResponse, botStatusResponse] = await Promise.all([
         authenticatedFetch("/api/account"),
         authenticatedFetch("/api/positions"),
         authenticatedFetch("/api/history"),
+        authenticatedFetch("/api/bot/status"),
       ]);
-      const responses = [accountResponse, positionResponse, historyResponse];
+      const responses = [accountResponse, positionResponse, historyResponse, botStatusResponse];
       if (responses.some((response) => response.status === 401)) {
         invalidateSession(token);
         refreshFailureLogged.current = false;
@@ -479,6 +513,7 @@ export default function Home() {
       setAccount(await accountResponse.json());
       setPositions(await positionResponse.json());
       setHistory(await historyResponse.json());
+      setBotStatus(await botStatusResponse.json());
       refreshFailureLogged.current = false;
     } catch (reason) {
       if (!refreshFailureLogged.current) {
@@ -602,6 +637,31 @@ export default function Home() {
     } catch (reason) {
       console.error("Paper order failed.", reason);
       setError(reason instanceof Error ? reason.message : "Unable to place the paper order. Please try again.");
+    }
+  }
+
+  async function setBotEnabled(enabled: boolean) {
+    if (!token) return;
+    setBotControlPending(true);
+    setBotControlError("");
+    try {
+      const response = await authenticatedFetch("/api/bot/control", {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      });
+      if (response.status === 401) {
+        invalidateSession(token);
+        return;
+      }
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(typeof body?.detail === "string" ? body.detail : "Bot setting could not be updated.");
+      }
+      await refresh();
+    } catch (reason) {
+      setBotControlError(reason instanceof Error ? reason.message : "Bot setting could not be updated.");
+    } finally {
+      setBotControlPending(false);
     }
   }
 
@@ -886,6 +946,32 @@ export default function Home() {
 
       {tab === "Trade" && (
         <div>
+          <section className="mx-4 mt-3 rounded-lg border border-[#dedede] bg-white p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold">Automatic paper bot</h2>
+                <p className={`mt-1 text-xs font-medium ${botStatus?.enabled ? "text-[#267a58]" : "text-[#8b5a2b]"}`}>
+                  {botStatus ? botStatus.enabled ? "Running" : "Paused" : "Checking status…"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void setBotEnabled(!botStatus?.enabled)}
+                disabled={!botStatus || botControlPending || (!botStatus.enabled && botStatus.statusMessage === "Paused by daily loss protection")}
+                className="min-w-[88px] rounded bg-[#397fc8] px-3 py-2 text-xs font-semibold text-white disabled:bg-[#aaa]"
+              >
+                {botControlPending ? "Updating…" : botStatus?.enabled ? "Pause bot" : botStatus?.statusMessage === "Paused by daily loss protection" ? "Daily limit" : "Start bot"}
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-[#666]">{botStatus?.statusMessage ?? "Waiting for bot status."}</p>
+            {botStatus && (
+              <p className="mt-1 text-xs text-[#777]">
+                {botStatus.openPositions}/5 bot positions · {botStatus.tradesToday} closed today · P/L {money(botStatus.dailyPnl)}
+              </p>
+            )}
+            {botControlError && <p role="alert" className="mt-2 text-xs text-red-700">{botControlError}</p>}
+          </section>
+
           <section className="px-4 pb-4 pt-3 sm:px-6">
             {[
               ["Balance:", account.balance],
@@ -1208,8 +1294,7 @@ export default function Home() {
         {tabs.map(({ name, icon: Icon }) => (
           <button key={name} onClick={() => setTab(name)} className={`flex flex-col items-center justify-center gap-1 text-[13px] font-semibold ${tab === name ? "text-[#397fc8]" : "text-[#363636]"}`}>
             <span className={`relative grid h-9 min-w-[66px] place-items-center rounded-full ${tab === name ? "bg-[#eef6ff]" : ""}`}>
-              <Icon size={22} strokeWidth={2.2} />
-              {name === "Messages" && <span className="absolute right-0 top-[-1px] grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#db5662] px-1 text-[10px] text-white">2</span>}
+              {name === "Messages" ? <MessagesTabIcon /> : name === "Trade" ? <TradeTabIcon /> : <Icon size={22} strokeWidth={2.2} />}
             </span>
             {name}
           </button>

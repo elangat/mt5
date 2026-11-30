@@ -7,6 +7,20 @@ import random
 BOT_PROFIT_MULTIPLIER = Decimal("5")
 
 
+def bot_hold_duration_seconds(
+    position_id: int,
+    minimum_seconds: int = 30,
+    maximum_seconds: int = 45,
+) -> int:
+    if position_id < 1:
+        raise ValueError("position_id must be positive")
+    if minimum_seconds < 1 or maximum_seconds < minimum_seconds:
+        raise ValueError("hold duration range must be positive and ordered")
+
+    # Seeding by position id keeps the pseudo-random timeout fixed across bot cycles.
+    return random.Random(position_id).randint(minimum_seconds, maximum_seconds)
+
+
 def momentum_change(prices: Sequence[Decimal]) -> Decimal | None:
     if len(prices) < 6:
         return None
