@@ -1128,11 +1128,11 @@ async def demo_feed() -> None:
         change = Decimal(str(random.uniform(-0.18, 0.18)))
         mid_price = max(Decimal("3000"), mid_price + change)
         recent_prices.append(mid_price)
-        process_pending_orders()
+        await asyncio.to_thread(process_pending_orders)
         await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
 
 
 async def bot_worker() -> None:
     while True:
-        process_bot_cycle()
+        await asyncio.to_thread(process_bot_cycle)
         await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
