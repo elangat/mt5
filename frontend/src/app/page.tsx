@@ -146,7 +146,7 @@ function movingAverageData(candles: CandlestickData[], period = 20): LineData[] 
 
 function IndicatorIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
       <path d="M3 16c3.2 0 3.2-8 6.4-8s3.2 8 6.4 8S19 8 22 8" />
       <path d="m18.5 8 3.5 0-1.2 3" />
     </svg>
@@ -155,7 +155,7 @@ function IndicatorIcon() {
 
 function PendingOrderIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
       <path d="m4 17 7-6 4 3 5-7" />
       <circle cx="4" cy="17" r="1.8" fill="currentColor" />
       <circle cx="11" cy="11" r="1.8" fill="currentColor" />
@@ -167,7 +167,7 @@ function PendingOrderIcon() {
 
 function CandleChartIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6">
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]">
       <rect x="2.5" y="5" width="13" height="11" rx="1.5" fill="#4388d5" />
       <rect x="9" y="8" width="12.5" height="11" rx="1.5" fill="#e05b61" />
       <path d="M11 10h8.5v7H11z" fill="#4388d5" />
@@ -177,7 +177,7 @@ function CandleChartIcon() {
 
 function CrosshairToolIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square">
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="square">
       <path d="M12 2v7m0 6v7M2 12h7m6 0h7" />
     </svg>
   );
@@ -185,7 +185,7 @@ function CrosshairToolIcon() {
 
 function LineChartStyleIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
       <path d="m4 16 6-5 5 3 5-7" />
       <circle cx="4" cy="16" r="1.6" fill="currentColor" />
       <circle cx="10" cy="11" r="1.6" fill="currentColor" />
@@ -421,7 +421,19 @@ export default function Home() {
   const [error, setError] = useState("");
   const [quoteDirection, setQuoteDirection] = useState<"up" | "down" | "flat">("flat");
   const previousMid = useRef(Number(quote.mid));
+  const quoteSocketRef = useRef<WebSocket | null>(null);
   const refreshFailureLogged = useRef(false);
+
+  const applyQuote = useCallback((nextQuote: Quote) => {
+    const nextMid = Number(nextQuote.mid);
+    if (![nextMid, Number(nextQuote.bid), Number(nextQuote.ask)].every(Number.isFinite)) {
+      console.warn("Ignoring an invalid market quote.");
+      return;
+    }
+    setQuoteDirection(nextMid > previousMid.current ? "up" : nextMid < previousMid.current ? "down" : "flat");
+    previousMid.current = nextMid;
+    setQuote(nextQuote);
+  }, []);
 
   const authenticatedFetch = useCallback((path: string, options: RequestInit = {}) => fetch(`${API}${path}`, {
     ...options,
@@ -441,13 +453,11 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     try {
-      const quoteResponse = await fetch(`${API}/api/market/quote`);
-      if (!quoteResponse.ok) throw new Error(`Quote request failed (${quoteResponse.status}).`);
-      const nextQuote: Quote = await quoteResponse.json();
-      const nextMid = Number(nextQuote.mid);
-      setQuoteDirection(nextMid > previousMid.current ? "up" : nextMid < previousMid.current ? "down" : "flat");
-      previousMid.current = nextMid;
-      setQuote(nextQuote);
+      if (quoteSocketRef.current?.readyState !== WebSocket.OPEN) {
+        const quoteResponse = await fetch(`${API}/api/market/quote`);
+        if (!quoteResponse.ok) throw new Error(`Quote request failed (${quoteResponse.status}).`);
+        applyQuote(await quoteResponse.json());
+      }
       if (!token) {
         refreshFailureLogged.current = false;
         return;
@@ -476,7 +486,47 @@ export default function Home() {
         refreshFailureLogged.current = true;
       }
     }
-  }, [authenticatedFetch, invalidateSession, token]);
+  }, [applyQuote, authenticatedFetch, invalidateSession, token]);
+
+  useEffect(() => {
+    let stopped = false;
+    let reconnectTimer: number | undefined;
+    let socket: WebSocket | null = null;
+    let failureLogged = false;
+
+    function connect() {
+      const currentSocket = new WebSocket(`${API.replace(/^http/, "ws")}/ws`);
+      socket = currentSocket;
+      quoteSocketRef.current = currentSocket;
+      currentSocket.onopen = () => { failureLogged = false; };
+      currentSocket.onmessage = (event) => {
+        try {
+          applyQuote(JSON.parse(event.data) as Quote);
+        } catch (reason) {
+          console.warn("Could not read the market quote stream.", reason);
+        }
+      };
+      currentSocket.onerror = () => {
+        if (!failureLogged) {
+          console.warn("Market quote stream disconnected; falling back to HTTP quotes.");
+          failureLogged = true;
+        }
+        currentSocket.close();
+      };
+      currentSocket.onclose = () => {
+        if (quoteSocketRef.current === currentSocket) quoteSocketRef.current = null;
+        if (!stopped) reconnectTimer = window.setTimeout(connect, 1000);
+      };
+    }
+
+    connect();
+    return () => {
+      stopped = true;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      quoteSocketRef.current = null;
+      socket?.close();
+    };
+  }, [applyQuote]);
 
   useEffect(() => {
     let cancelled = false;

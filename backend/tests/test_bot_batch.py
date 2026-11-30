@@ -147,6 +147,32 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
             Position.status == "OPEN",
         ).count() == 0
         db.close()
+
+        db = test_sessions()
+        expired_position = Position(
+            account_id=account_id,
+            symbol="XAUUSD",
+            direction="BUY",
+            volume=Decimal("0.01"),
+            entry_price=Decimal("3582.00"),
+            stop_loss=Decimal("3500.00"),
+            take_profit=Decimal("3600.00"),
+            commission=Decimal("0.01"),
+            execution_source="BOT",
+            opened_at=datetime.now(timezone.utc).replace(tzinfo=None)
+            - timedelta(seconds=main.BOT_MAX_HOLD_SECONDS + 1),
+        )
+        db.add(expired_position)
+        db.commit()
+        expired_position_id = expired_position.id
+        db.close()
+
+        main.process_bot_cycle()
+        db = test_sessions()
+        expired_position = db.get(Position, expired_position_id)
+        assert expired_position.status == "CLOSED"
+        assert expired_position.closed_at is not None
+        db.close()
     finally:
         main.recent_prices.clear()
         engine.dispose()

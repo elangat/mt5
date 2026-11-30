@@ -23,7 +23,7 @@ The Render API URL serves the backend only. Its root shows API status; `/api/hea
 
 ## 3. Deploy the web frontend to Render
 
-The Blueprint also defines a free static site named `mt5-web`. It builds `frontend` and sets `NEXT_PUBLIC_API_URL` to the Render API. After the site is created, add its exact HTTPS origin to the API's `CORS_ORIGINS`, then redeploy the API. The web app registers a demo account and polls the API while open, keeping a Free API service active; the bot worker runs in the API process.
+The Blueprint also defines a free static site named `mt5-web`. It builds `frontend` and sets `NEXT_PUBLIC_API_URL` to the Render API. After the site is created, add its exact HTTPS origin to the API's `CORS_ORIGINS`, then redeploy the API. The web app streams quotes over WebSocket and polls account data while open, keeping a Free API service active; the bot worker runs in the API process.
 
 ## 4. Deploy the web frontend to Vercel (optional)
 

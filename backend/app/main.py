@@ -26,6 +26,7 @@ from app.trading_bot import (
     momentum_change,
     next_scale_volume,
     random_bot_profit_target,
+    position_exit_reason,
     trend_confirmed_scalping_signal,
     trend_position_exit_reason,
 )
@@ -43,7 +44,9 @@ BOT_MAX_SPREAD = Decimal(os.getenv("BOT_MAX_SPREAD", "0.40"))
 BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "8"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
 BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "20"))
+BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "30"))
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
+DEMO_TICK_INTERVAL_SECONDS = 0.25
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 CORS_ORIGINS = [
     origin.strip()
@@ -338,14 +341,25 @@ def process_bot_cycle() -> None:
             for position in open_positions:
                 if position.execution_source != "BOT":
                     continue
-                reason = trend_position_exit_reason(
+                reason = position_exit_reason(
                     position.direction,
                     bid,
                     ask,
                     position.stop_loss,
                     position.take_profit,
-                    confirmed_direction,
+                    position.opened_at,
+                    now,
+                    timedelta(seconds=BOT_MAX_HOLD_SECONDS),
                 )
+                if reason is None:
+                    reason = trend_position_exit_reason(
+                        position.direction,
+                        bid,
+                        ask,
+                        position.stop_loss,
+                        position.take_profit,
+                        confirmed_direction,
+                    )
                 if reason:
                     create_virtual_close(db, account, position, reason, bot)
 
@@ -1103,7 +1117,7 @@ async def websocket_endpoint(websocket: WebSocket):
     try:
         while True:
             await websocket.send_json(quote())
-            await asyncio.sleep(1)
+            await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
     except WebSocketDisconnect:
         return
 
@@ -1115,10 +1129,10 @@ async def demo_feed() -> None:
         mid_price = max(Decimal("3000"), mid_price + change)
         recent_prices.append(mid_price)
         process_pending_orders()
-        await asyncio.sleep(1)
+        await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
 
 
 async def bot_worker() -> None:
     while True:
         process_bot_cycle()
-        await asyncio.sleep(1)
+        await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
