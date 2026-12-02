@@ -80,6 +80,32 @@ app.add_middleware(
 mid_price = Decimal("3573.48")
 recent_prices: deque[Decimal] = deque(maxlen=30)
 
+# Major FX (+ gold) demonstration books. XAUUSD stays the paper-trading symbol.
+MARKET_SPECS: dict[str, dict] = {
+    "EURUSD": {"mid": Decimal("1.08415"), "spread": Decimal("0.00008"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00004")},
+    "GBPUSD": {"mid": Decimal("1.27342"), "spread": Decimal("0.00010"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00005")},
+    "USDJPY": {"mid": Decimal("149.852"), "spread": Decimal("0.008"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.012")},
+    "USDCHF": {"mid": Decimal("0.88721"), "spread": Decimal("0.00010"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00004")},
+    "AUDUSD": {"mid": Decimal("0.65738"), "spread": Decimal("0.00012"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00005")},
+    "USDCAD": {"mid": Decimal("1.42275"), "spread": Decimal("0.00012"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00005")},
+    "NZDUSD": {"mid": Decimal("0.59864"), "spread": Decimal("0.00014"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00005")},
+    "EURJPY": {"mid": Decimal("162.417"), "spread": Decimal("0.012"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.015")},
+    "GBPJPY": {"mid": Decimal("209.395"), "spread": Decimal("0.016"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.018")},
+    "XAUUSD": {"mid": mid_price, "spread": Decimal("0.35"), "digits": 2, "pip": Decimal("0.01"), "tick": Decimal("0.08")},
+}
+market_books: dict[str, dict] = {
+    symbol: {
+        "mid": spec["mid"],
+        "day_open": spec["mid"],
+        "day_high": spec["mid"],
+        "day_low": spec["mid"],
+        "drift": Decimal("0"),
+        "history": deque([spec["mid"]] * 24, maxlen=48),
+    }
+    for symbol, spec in MARKET_SPECS.items()
+}
+recent_prices.extend(market_books["XAUUSD"]["history"])
+
 
 def utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -219,22 +245,66 @@ def create_admin_audit(
     )
 
 
-def quote() -> dict:
-    spread = Decimal("0.35")
-    bid = mid_price - spread / 2
-    ask = mid_price + spread / 2
+def _quantize_price(value: Decimal, digits: int) -> Decimal:
+    quant = Decimal("1").scaleb(-digits)
+    return value.quantize(quant, rounding=ROUND_HALF_UP)
+
+
+def quote_for(symbol: str = "XAUUSD") -> dict:
+    spec = MARKET_SPECS[symbol]
+    book = market_books[symbol]
+    mid = book["mid"] if symbol != "XAUUSD" else mid_price
+    spread = spec["spread"]
+    digits = int(spec["digits"])
+    pip = spec["pip"]
+    bid = _quantize_price(mid - spread / 2, digits)
+    ask = _quantize_price(mid + spread / 2, digits)
+    change_pct = ((mid - book["day_open"]) / book["day_open"]) * Decimal("100")
+    spread_points = int((spread / pip).to_integral_value(rounding=ROUND_HALF_UP))
+    history = [str(_quantize_price(price, digits)) for price in book["history"]]
     return {
-        "symbol": "XAUUSD",
+        "symbol": symbol,
         "bid": str(bid),
         "ask": str(ask),
-        "mid": str(mid_price),
-        "spread": str(spread),
+        "mid": str(_quantize_price(mid, digits)),
+        "spread": str(_quantize_price(spread, digits)),
+        "spreadPoints": spread_points,
+        "digits": digits,
+        "changePercent": str(change_pct.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "dayHigh": str(_quantize_price(book["day_high"], digits)),
+        "dayLow": str(_quantize_price(book["day_low"], digits)),
+        "history": history,
         "provider": "DEMONSTRATION",
         "mode": "DEMONSTRATION DATA",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "marketTimestamp": datetime.now(timezone.utc).isoformat(),
         "connected": True,
     }
+
+
+def quote() -> dict:
+    return quote_for("XAUUSD")
+
+
+def all_quotes() -> list[dict]:
+    return [quote_for(symbol) for symbol in MARKET_SPECS]
+
+
+def tick_market_books() -> None:
+    global mid_price
+    for symbol, spec in MARKET_SPECS.items():
+        book = market_books[symbol]
+        tick = spec["tick"]
+        book["drift"] = (book["drift"] * Decimal("0.84")) + Decimal(str(random.uniform(-float(tick), float(tick))))
+        noise = Decimal(str(random.uniform(-float(tick) * 0.7, float(tick) * 0.7)))
+        next_mid = max(spec["mid"] * Decimal("0.5"), book["mid"] + book["drift"] + noise)
+        book["mid"] = next_mid
+        book["day_high"] = max(book["day_high"], next_mid)
+        book["day_low"] = min(book["day_low"], next_mid)
+        book["history"].append(next_mid)
+        if symbol == "XAUUSD":
+            mid_price = next_mid
+            recent_prices.append(next_mid)
 
 
 def money_value(value: Decimal) -> Decimal:
@@ -759,8 +829,16 @@ def topup(request: LedgerRequest, authorization: str | None = Header(default=Non
 
 
 @app.get("/api/market/quote")
-def market_quote():
-    return quote()
+def market_quote(symbol: str = "XAUUSD"):
+    symbol = symbol.upper()
+    if symbol not in MARKET_SPECS:
+        raise HTTPException(status_code=404, detail="Unknown symbol")
+    return quote_for(symbol)
+
+
+@app.get("/api/market/quotes")
+def market_quotes():
+    return all_quotes()
 
 
 @app.get("/api/positions")
@@ -1184,21 +1262,17 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     try:
         while True:
-            await websocket.send_json(quote())
+            payload = quote()
+            payload["quotes"] = all_quotes()
+            await websocket.send_json(payload)
             await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
     except WebSocketDisconnect:
         return
 
 
 async def demo_feed() -> None:
-    global mid_price
-    drift = Decimal("0")
     while True:
-        # Smaller, mean-reverting ticks keep price/PnL movement smooth on the Trade screen.
-        drift = (drift * Decimal("0.82")) + Decimal(str(random.uniform(-0.05, 0.05)))
-        noise = Decimal(str(random.uniform(-0.04, 0.04)))
-        mid_price = max(Decimal("3000"), mid_price + drift + noise)
-        recent_prices.append(mid_price)
+        tick_market_books()
         await asyncio.to_thread(process_pending_orders)
         await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
 

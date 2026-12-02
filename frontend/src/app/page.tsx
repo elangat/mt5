@@ -15,22 +15,52 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
-  ArrowDown,
   ArrowDownUp,
-  ArrowUp,
   CalendarDays,
   CandlestickChart,
   Ellipsis,
   History,
   Menu,
   MessageSquare,
+  Pencil,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Waypoints,
   X,
 } from "lucide-react";
 
-type Quote = { bid: string; ask: string; mid: string; spread: string; mode: string };
+type Quote = {
+  bid: string;
+  ask: string;
+  mid: string;
+  spread: string;
+  mode: string;
+  symbol?: string;
+  spreadPoints?: number;
+  digits?: number;
+  changePercent?: string;
+  dayHigh?: string;
+  dayLow?: string;
+  history?: string[];
+  timestamp?: string;
+  quotes?: WatchQuote[];
+};
+type WatchQuote = {
+  symbol: string;
+  bid: string;
+  ask: string;
+  mid: string;
+  spread: string;
+  spreadPoints: number;
+  digits: number;
+  changePercent: string;
+  dayHigh: string;
+  dayLow: string;
+  history: string[];
+  timestamp: string;
+  mode?: string;
+};
 type Account = {
   balance: string;
   equity: string;
@@ -118,6 +148,84 @@ const tabs: { name: Tab; icon: typeof ArrowDownUp }[] = [
 
 function money(value: string | undefined) {
   return Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+const PAIR_FLAGS: Record<string, [string, string]> = {
+  EURUSD: ["🇪🇺", "🇺🇸"],
+  GBPUSD: ["🇬🇧", "🇺🇸"],
+  USDJPY: ["🇺🇸", "🇯🇵"],
+  USDCHF: ["🇺🇸", "🇨🇭"],
+  AUDUSD: ["🇦🇺", "🇺🇸"],
+  USDCAD: ["🇺🇸", "🇨🇦"],
+  NZDUSD: ["🇳🇿", "🇺🇸"],
+  EURJPY: ["🇪🇺", "🇯🇵"],
+  GBPJPY: ["🇬🇧", "🇯🇵"],
+  XAUUSD: ["🪙", "🇺🇸"],
+};
+
+function formatQuoteTime(value: string | undefined) {
+  const date = value ? new Date(value) : new Date();
+  if (Number.isNaN(date.getTime())) return "--:--:--";
+  return date.toLocaleTimeString("en-GB", { hour12: false });
+}
+
+function splitForexPrice(value: string, digits: number) {
+  const fixed = Number(value).toFixed(digits);
+  if (digits <= 2) {
+    return { lead: fixed.slice(0, -2), big: fixed.slice(-2), tip: "" };
+  }
+  if (digits === 3) {
+    const [whole, fraction = "000"] = fixed.split(".");
+    return { lead: `${whole}.`, big: fraction.slice(0, 2), tip: fraction.slice(2) };
+  }
+  const [whole, fraction = "00000"] = fixed.split(".");
+  return { lead: `${whole}.${fraction.slice(0, 2)}`, big: fraction.slice(2, 4), tip: fraction.slice(4) };
+}
+
+function ForexPrice({ value, digits, tone }: { value: string; digits: number; tone: "up" | "down" | "flat" }) {
+  const parts = splitForexPrice(value, digits);
+  const color = tone === "up" ? "text-[#3b82d6]" : tone === "down" ? "text-[#e05b61]" : "text-[#222]";
+  return (
+    <span className={`inline-flex items-end font-semibold tabular-nums leading-none ${color}`}>
+      <span className="text-[13px]">{parts.lead}</span>
+      <span className="text-[22px] leading-none">{parts.big}</span>
+      {parts.tip ? <span className="mb-[7px] ml-[1px] text-[11px] leading-none">{parts.tip}</span> : null}
+    </span>
+  );
+}
+
+function QuoteSparkline({ history, tone }: { history: string[]; tone: "up" | "down" | "flat" }) {
+  const values = history.map(Number).filter((value) => Number.isFinite(value));
+  if (values.length < 2) return <span className="inline-block h-7 w-14" />;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const range = Math.max(max - min, 0.000001);
+  const points = values.map((value, index) => {
+    const x = (index / (values.length - 1)) * 56;
+    const y = 26 - ((value - min) / range) * 22;
+    return `${x},${y}`;
+  }).join(" ");
+  const stroke = tone === "up" ? "#3b82d6" : tone === "down" ? "#e05b61" : "#999";
+  return (
+    <svg aria-hidden="true" viewBox="0 0 56 28" className="h-7 w-14">
+      <polyline fill="none" stroke={stroke} strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" points={points} />
+    </svg>
+  );
+}
+
+function PairIcon({ symbol }: { symbol: string }) {
+  if (symbol.startsWith("VOL") || symbol.includes("Volatility")) {
+    return (
+      <span className="grid h-10 w-10 place-items-center rounded-full bg-[#6b4de6] text-[15px] font-bold text-white">V</span>
+    );
+  }
+  const flags = PAIR_FLAGS[symbol] || ["⚪", "⚪"];
+  return (
+    <span className="relative h-10 w-11 shrink-0">
+      <span className="absolute left-0 top-0 grid h-7 w-7 place-items-center overflow-hidden rounded-full bg-[#f3f3f3] text-[15px] shadow-sm ring-1 ring-white">{flags[0]}</span>
+      <span className="absolute bottom-0 right-0 grid h-7 w-7 place-items-center overflow-hidden rounded-full bg-[#f3f3f3] text-[15px] shadow-sm ring-1 ring-white">{flags[1]}</span>
+    </span>
+  );
 }
 
 function compactProfit(value: number) {
@@ -476,7 +584,10 @@ export default function Home() {
     mid: "3573.48",
     spread: "0.36",
     mode: "DEMONSTRATION DATA",
+    symbol: "XAUUSD",
   });
+  const [watchQuotes, setWatchQuotes] = useState<WatchQuote[]>([]);
+  const [chartSymbol, setChartSymbol] = useState("XAUUSD");
   const [account, setAccount] = useState<Account>({
     balance: "10000.00",
     equity: "10000.00",
@@ -515,6 +626,9 @@ export default function Home() {
     setQuoteDirection(nextMid > previousMid.current ? "up" : nextMid < previousMid.current ? "down" : "flat");
     previousMid.current = nextMid;
     setQuote(nextQuote);
+    if (Array.isArray(nextQuote.quotes) && nextQuote.quotes.length > 0) {
+      setWatchQuotes(nextQuote.quotes);
+    }
   }, []);
 
   const authenticatedFetch = useCallback((path: string, options: RequestInit = {}) => fetch(`${API}${path}`, {
@@ -536,9 +650,13 @@ export default function Home() {
   const refresh = useCallback(async () => {
     try {
       if (quoteSocketRef.current?.readyState !== WebSocket.OPEN) {
-        const quoteResponse = await fetch(`${API}/api/market/quote`);
+        const [quoteResponse, quotesResponse] = await Promise.all([
+          fetch(`${API}/api/market/quote`),
+          fetch(`${API}/api/market/quotes`),
+        ]);
         if (!quoteResponse.ok) throw new Error(`Quote request failed (${quoteResponse.status}).`);
         applyQuote(await quoteResponse.json());
+        if (quotesResponse.ok) setWatchQuotes(await quotesResponse.json());
       }
       if (!token) {
         refreshFailureLogged.current = false;
@@ -861,7 +979,28 @@ export default function Home() {
     };
   });
   const floating = livePositions.reduce((sum, position) => sum + Number(position.floatingPnl), 0);
-  const marketButtonColor = quoteDirection === "down" ? "bg-[#e05b61]" : "bg-[#3482e6]";
+  const chartWatch = watchQuotes.find((item) => item.symbol === chartSymbol);
+  const chartQuote: Quote = chartSymbol === "XAUUSD" || !chartWatch
+    ? quote
+    : {
+        bid: chartWatch.bid,
+        ask: chartWatch.ask,
+        mid: chartWatch.mid,
+        spread: chartWatch.spread,
+        mode: chartWatch.mode || quote.mode,
+        symbol: chartWatch.symbol,
+        digits: chartWatch.digits,
+        dayHigh: chartWatch.dayHigh,
+        dayLow: chartWatch.dayLow,
+        history: chartWatch.history,
+        timestamp: chartWatch.timestamp,
+      };
+  const chartTone: "up" | "down" | "flat" = Number(chartWatch?.changePercent || 0) > 0
+    ? "up"
+    : Number(chartWatch?.changePercent || 0) < 0
+      ? "down"
+      : quoteDirection;
+  const marketButtonColor = chartTone === "down" ? "bg-[#e05b61]" : "bg-[#3482e6]";
   const pendingPriceIsValid = pendingDirection === "BUY"
     ? Number(pendingLimitPrice) < Number(quote.ask)
     : Number(pendingLimitPrice) > Number(quote.bid);
@@ -1011,6 +1150,11 @@ export default function Home() {
               <button aria-label="Sort history" onClick={() => setHistoryNewestFirst((newestFirst) => !newestFirst)} className="text-[#454545]"><ArrowDownUp size={24} /></button>
               <button aria-label="History date filter" className="text-[#454545]"><CalendarDays size={24} /></button>
             </>
+          ) : tab === "Quotes" ? (
+            <>
+              <button aria-label="Add symbol" className="grid h-8 w-8 place-items-center text-[#454545]"><Plus size={25} strokeWidth={2.1} /></button>
+              <button aria-label="Edit quotes" className="grid h-8 w-8 place-items-center text-[#454545]"><Pencil size={22} strokeWidth={2.1} /></button>
+            </>
           ) : (
             <>
               {tab === "Trade" && (
@@ -1128,29 +1272,40 @@ export default function Home() {
       {tab === "Charts" && (
         <section>
           <div className="grid h-[63px] grid-cols-[1fr_0.82fr_1fr] border-y border-[#d9d9d9] text-white">
-            <button aria-label={`Instant Sell at ${Number(quote.bid).toFixed(2)}`} onClick={() => void trade("SELL")} className={`flex flex-col justify-center ${marketButtonColor} px-2 text-left leading-tight transition-colors duration-200`}>
-              <span className="text-[11px]">SELL</span><strong className="text-[20px] tabular-nums">{Number(quote.bid).toFixed(2)}</strong>
+            <button
+              aria-label={`Instant Sell at ${Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}`}
+              onClick={() => { if (chartSymbol === "XAUUSD") void trade("SELL"); }}
+              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-left leading-tight transition-colors duration-200`}
+            >
+              <span className="text-[11px]">SELL</span>
+              <strong className="text-[20px] tabular-nums">{Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}</strong>
             </button>
             <div className="flex items-center justify-center gap-3 bg-white text-[#222]">
               <button aria-label="Decrease volume" onClick={() => setVolume((Math.max(0.01, Number(volume) - 0.01)).toFixed(2))} className="text-[22px] leading-none">⌄</button>
               <input aria-label="Trade volume" value={volume} onChange={(event) => setVolume(event.target.value)} className="w-12 bg-transparent text-center text-[17px] outline-none" />
               <button aria-label="Increase volume" onClick={() => setVolume((Number(volume) + 0.01).toFixed(2))} className="text-[22px] leading-none">⌃</button>
             </div>
-            <button aria-label={`Instant Buy at ${Number(quote.ask).toFixed(2)}`} onClick={() => void trade("BUY")} className={`flex flex-col justify-center ${marketButtonColor} px-2 text-right leading-tight transition-colors duration-200`}>
-              <span className="text-[11px]">BUY</span><strong className="text-[20px] tabular-nums">{Number(quote.ask).toFixed(2)}</strong>
+            <button
+              aria-label={`Instant Buy at ${Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}`}
+              onClick={() => { if (chartSymbol === "XAUUSD") void trade("BUY"); }}
+              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-right leading-tight transition-colors duration-200`}
+            >
+              <span className="text-[11px]">BUY</span>
+              <strong className="text-[20px] tabular-nums">{Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}</strong>
             </button>
           </div>
           <div className="relative">
             <div className="pointer-events-none absolute left-2 top-3 z-10 text-[14px] leading-5">
               <p className="flex items-center gap-1">
-                <strong className="text-[#1873ca]">XAUUSD</strong>
-                <span aria-hidden="true" className="inline-block translate-y-px border-x-[3px] border-t-[5px] border-x-transparent border-t-[#d85a61]" />
+                <strong className="text-[#1873ca]">{chartSymbol}</strong>
+                <span aria-hidden="true" className={`inline-block translate-y-px border-x-[3px] border-t-[5px] border-x-transparent ${chartTone === "up" ? "border-t-[#3b82d6]" : "border-t-[#d85a61]"}`} />
                 <span className="ml-1 text-[#333]">{chartTimeframe}</span>
               </p>
-              <p className="text-[#222]">Gold vs US Dollar</p>
+              <p className="text-[#222]">{chartSymbol === "XAUUSD" ? "Gold vs US Dollar" : "Major forex · realtime"}</p>
             </div>
             <MarketChart
-              quote={quote}
+              key={chartSymbol}
+              quote={chartQuote}
               timeframe={chartTimeframe}
               chartStyle={chartStyle}
               crosshairEnabled={crosshairEnabled}
@@ -1161,15 +1316,55 @@ export default function Home() {
       )}
 
       {tab === "Quotes" && (
-        <section>
-          <div className="flex h-12 items-center justify-between bg-[#ededed] px-4 text-[15px] font-semibold text-[#777]"><span>Symbols</span><Ellipsis size={22} /></div>
-          <article className="flex min-h-[74px] items-center justify-between border-b border-[#dedede] px-4 py-3">
-            <div className="flex items-center gap-3">
-              {quoteDirection === "up" ? <ArrowUp className="text-[#258a74]" size={20} /> : quoteDirection === "down" ? <ArrowDown className="text-[#d8555f]" size={20} /> : <span className="inline-block w-5" />}
-              <div><p className="font-bold">XAUUSD</p><p className="text-sm text-[#999]">Gold vs US Dollar · {quote.mode}</p></div>
-            </div>
-            <div className="text-right"><p className={`font-mono text-[17px] ${quoteDirection === "up" ? "text-[#258a74]" : quoteDirection === "down" ? "text-[#d8555f]" : "text-[#222]"}`}>{Number(quote.bid).toFixed(2)}</p><p className="text-sm text-[#777]">Ask {Number(quote.ask).toFixed(2)}</p></div>
-          </article>
+        <section className="bg-white">
+          {(watchQuotes.length > 0 ? watchQuotes : [{
+            symbol: "XAUUSD",
+            bid: quote.bid,
+            ask: quote.ask,
+            mid: quote.mid,
+            spread: quote.spread,
+            spreadPoints: Math.round(Number(quote.spread) / 0.01),
+            digits: 2,
+            changePercent: "0.00",
+            dayHigh: quote.ask,
+            dayLow: quote.bid,
+            history: [quote.mid],
+            timestamp: new Date().toISOString(),
+          }]).map((item) => {
+            const tone: "up" | "down" | "flat" = Number(item.changePercent) > 0 ? "up" : Number(item.changePercent) < 0 ? "down" : "flat";
+            const change = Number(item.changePercent);
+            return (
+              <button
+                key={item.symbol}
+                onClick={() => { setChartSymbol(item.symbol); setTab("Charts"); }}
+                className="flex w-full items-center gap-3 border-b border-[#ececec] px-3 py-2.5 text-left active:bg-[#f7f7f7]"
+              >
+                <PairIcon symbol={item.symbol} />
+                <div className="min-w-0 flex-1">
+                  <p className={`text-[12px] font-semibold leading-none ${tone === "up" ? "text-[#3b82d6]" : tone === "down" ? "text-[#e05b61]" : "text-[#888]"}`}>
+                    {change > 0 ? "+" : ""}{change.toFixed(2)}%
+                  </p>
+                  <p className="mt-1 text-[17px] font-bold leading-none text-[#111]">{item.symbol}</p>
+                  <p className="mt-1 flex items-center gap-1.5 text-[12px] text-[#8a8a8a]">
+                    <span>{formatQuoteTime(item.timestamp)}</span>
+                    <span aria-hidden="true" className="text-[11px]">⟷</span>
+                    <span>{item.spreadPoints}</span>
+                  </p>
+                </div>
+                <QuoteSparkline history={item.history} tone={tone} />
+                <div className="shrink-0 text-right">
+                  <div className="flex items-end justify-end gap-3">
+                    <ForexPrice value={item.bid} digits={item.digits} tone={tone} />
+                    <ForexPrice value={item.ask} digits={item.digits} tone={tone} />
+                  </div>
+                  <div className="mt-1 flex justify-end gap-4 text-[11px] text-[#8f8f8f]">
+                    <span>L: {Number(item.dayLow).toFixed(Math.min(item.digits, 5))}</span>
+                    <span>H: {Number(item.dayHigh).toFixed(Math.min(item.digits, 5))}</span>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </section>
       )}
 
