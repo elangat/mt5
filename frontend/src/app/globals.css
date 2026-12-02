@@ -32,3 +32,45 @@ button, input { font: inherit; }
     opacity: 1;
   }
 }
+
+/* MetaTrader-style dotted leaders between Trade labels and values */
+.trade-dot-leader {
+  flex: 1 1 auto;
+  min-width: 10px;
+  height: 15px;
+  margin: 0 8px;
+  background-image: radial-gradient(circle, #c4c4c4 1.05px, transparent 1.15px);
+  background-size: 5px 15px;
+  background-position: left center;
+  background-repeat: repeat-x;
+  pointer-events: none;
+}
+
+.trade-metric-row {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  color: #111111;
+}
+
+.trade-metric-row .trade-metric-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.trade-metric-row .trade-metric-value {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Keep toolbar asset icons crisp and optically centered */
+img[src^="/icons/"] {
+  image-rendering: -webkit-optimize-contrast;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-drag: none;
+}

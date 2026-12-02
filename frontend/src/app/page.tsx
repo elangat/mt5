@@ -24,7 +24,6 @@ import {
   History,
   Menu,
   MessageSquare,
-  PlusSquare,
   RefreshCw,
   ShieldCheck,
   Waypoints,
@@ -165,53 +164,50 @@ function movingAverageData(candles: CandlestickData[], period = 20): LineData[] 
   });
 }
 
+function AssetIcon({
+  src,
+  size = 26,
+  className = "",
+}: {
+  src: string;
+  size?: number;
+  className?: string;
+}) {
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      width={size}
+      height={size}
+      className={`object-contain ${className}`}
+      style={{ width: size, height: size }}
+      draggable={false}
+    />
+  );
+}
+
 function IndicatorIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 16c3.2 0 3.2-8 6.4-8s3.2 8 6.4 8S19 8 22 8" />
-      <path d="m18.5 8 3.5 0-1.2 3" />
-    </svg>
-  );
+  return <AssetIcon src="/icons/indicators.png" size={26} />;
 }
 
-function PendingOrderIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m4 17 7-6 4 3 5-7" />
-      <circle cx="4" cy="17" r="1.8" fill="currentColor" />
-      <circle cx="11" cy="11" r="1.8" fill="currentColor" />
-      <circle cx="15" cy="14" r="1.8" fill="currentColor" />
-      <circle cx="20" cy="7" r="1.8" fill="currentColor" />
-    </svg>
-  );
+function OneClickIcon() {
+  return <AssetIcon src="/icons/one-click.png" size={27} />;
 }
 
-function CandleChartIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]">
-      <rect x="2.5" y="5" width="13" height="11" rx="1.5" fill="#4388d5" />
-      <rect x="9" y="8" width="12.5" height="11" rx="1.5" fill="#e05b61" />
-      <path d="M11 10h8.5v7H11z" fill="#4388d5" />
-    </svg>
-  );
+function ChartTradeIcon() {
+  return <AssetIcon src="/icons/chart-trade.png" size={28} />;
+}
+
+function NewOrderIcon() {
+  return <AssetIcon src="/icons/new-order.png" size={25} />;
 }
 
 function CrosshairToolIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="square">
-      <path d="M12 2v7m0 6v7M2 12h7m6 0h7" />
-    </svg>
-  );
-}
-
-function LineChartStyleIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[26px] w-[26px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m4 16 6-5 5 3 5-7" />
-      <circle cx="4" cy="16" r="1.6" fill="currentColor" />
-      <circle cx="10" cy="11" r="1.6" fill="currentColor" />
-      <circle cx="15" cy="14" r="1.6" fill="currentColor" />
-      <circle cx="20" cy="7" r="1.6" fill="currentColor" />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[24px] w-[24px]" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round">
+      <path strokeDasharray="2.2 2.05" d="M12 2.2v19.6" />
+      <path strokeDasharray="2.2 2.05" d="M2.2 12h19.6" />
     </svg>
   );
 }
@@ -219,33 +215,33 @@ function LineChartStyleIcon() {
 function MessagesTabIcon() {
   return (
     <span aria-hidden="true" className="relative grid h-8 w-8 place-items-center">
-      <svg viewBox="0 0 32 32" className="h-8 w-8" fill="none" stroke="currentColor" strokeWidth="2.7" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M8 4.5h13.25a4 4 0 0 1 4 4v5.75a4 4 0 0 1-4 4H15l-5 4v-4H8a4 4 0 0 1-4-4V8.5a4 4 0 0 1 4-4Z" />
-        <path d="M14.75 12h8.5a4 4 0 0 1 4 4v5.5a4 4 0 0 1-4 4H21v3l-5-3h-1.25a4 4 0 0 1-4-4v-3.25" />
-      </svg>
-      <span className="absolute right-0 top-0 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#db5662] px-1 text-[10px] font-semibold leading-none text-white">2</span>
+      <AssetIcon src="/icons/messages.png" size={30} />
     </span>
   );
 }
 
 function TradeTabIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m4 17 6-7 4 4 6-8" />
-      <circle cx="4" cy="17" r="2.4" fill="currentColor" stroke="none" />
-      <circle cx="10" cy="10" r="2.4" fill="currentColor" stroke="none" />
-      <circle cx="20" cy="6" r="2.4" fill="currentColor" stroke="none" />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 16.5 10 9.5 14.2 13.2 19.5 6.5" />
+      <circle cx="4.5" cy="16.5" r="2.35" fill="currentColor" stroke="none" />
+      <circle cx="10" cy="9.5" r="2.35" fill="currentColor" stroke="none" />
+      <circle cx="19.5" cy="6.5" r="2.35" fill="currentColor" stroke="none" />
     </svg>
   );
 }
 
 function WalletIcon() {
+  return <AssetIcon src="/icons/wallet.png" size={26} />;
+}
+
+function TradeMetricRow({ label, value }: { label: string; value: string }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[25px] w-[25px]" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4.5 8.5h15a1.8 1.8 0 0 1 1.8 1.8v8.2a1.8 1.8 0 0 1-1.8 1.8h-15A1.8 1.8 0 0 1 2.7 18.5v-8.2a1.8 1.8 0 0 1 1.8-1.8Z" />
-      <path d="M6.2 8.5V7.2A2.4 2.4 0 0 1 8.6 4.8h6.8A2.4 2.4 0 0 1 17.8 7.2v1.3" />
-      <rect x="14.2" y="12.6" width="4.4" height="2.8" rx="0.8" />
-    </svg>
+    <div className="trade-metric-row">
+      <span className="trade-metric-label">{label}</span>
+      <span aria-hidden="true" className="trade-dot-leader" />
+      <span className="trade-metric-value">{value}</span>
+    </div>
   );
 }
 
@@ -269,12 +265,6 @@ function WithdrawalIcon() {
       <path d="M7 21h10" />
     </svg>
   );
-}
-
-function ChartTypeIcon({ chartStyle }: { chartStyle: ChartStyle }) {
-  if (chartStyle === "line") return <LineChartStyleIcon />;
-  if (chartStyle === "bars") return <CandlestickChart aria-hidden="true" size={24} className="text-[#4388d5]" />;
-  return <CandleChartIcon />;
 }
 
 function MarketChart({
@@ -464,7 +454,7 @@ export default function Home() {
   const [tab, setTab] = useState<Tab>("Trade");
   const [historyTab, setHistoryTab] = useState<HistoryTab>("POSITIONS");
   const [historyNewestFirst, setHistoryNewestFirst] = useState(false);
-  const [chartMenu, setChartMenu] = useState<"timeframe" | "indicators" | "style" | null>(null);
+  const [chartMenu, setChartMenu] = useState<"timeframe" | "indicators" | null>(null);
   const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframe>("M1");
   const [chartStyle, setChartStyle] = useState<ChartStyle>("candles");
   const [crosshairEnabled, setCrosshairEnabled] = useState(true);
@@ -918,22 +908,24 @@ export default function Home() {
 
   return (
     <main className="relative min-h-screen bg-white pb-[76px] text-[#111111]">
-      <header className={`relative flex items-center px-4 sm:px-6 ${tab === "Charts" ? "h-[68px]" : "h-[68px] justify-between"}`}>
-        <div className={`flex min-w-0 items-center ${tab === "Charts" ? "" : "gap-4"}`}>
-          <button aria-label="Open menu" className="text-[#333333]"><Menu size={25} /></button>
-          {tab !== "Charts" && <div className="leading-tight">
-            <p className={`text-[17px] ${tab === "Trade" ? "font-semibold" : ""}`}>{title}</p>
-            {tab === "Trade" && <p className="text-[15px] text-[#6394d9]">{money(String(floating))} USD</p>}
+      <header className={`relative flex items-center px-4 sm:px-6 ${tab === "Charts" ? "h-[68px]" : tab === "Trade" ? "h-[60px] justify-between" : "h-[68px] justify-between"}`}>
+        <div className={`flex min-w-0 items-center ${tab === "Charts" ? "" : tab === "Trade" ? "gap-3" : "gap-4"}`}>
+          <button aria-label="Open menu" className="shrink-0 text-[#333333]"><Menu size={25} strokeWidth={2.25} /></button>
+          {tab !== "Charts" && <div className={`min-w-0 ${tab === "Trade" ? "leading-[1.15]" : "leading-tight"}`}>
+            <p className={`${tab === "Trade" ? "text-[18px] font-bold tracking-[-0.01em] text-[#111]" : "text-[17px]"}`}>{title}</p>
+            {tab === "Trade" && !showBalanceMenu && (
+              <p className="text-[14px] font-medium text-[#6394d9]">{money(String(floating))} USD</p>
+            )}
             {tab === "History" && <p className="text-[15px] text-[#777777]">All symbols</p>}
           </div>}
         </div>
         {tab === "Charts" ? (
-          <nav aria-label="Chart tools" className="ml-3 flex min-w-0 flex-1 items-center justify-around text-[#333333]">
+          <nav aria-label="Chart tools" className="ml-2 flex min-w-0 flex-1 items-center justify-evenly text-[#222222]">
             <button
               aria-label={crosshairEnabled ? "Hide crosshair" : "Show crosshair"}
               aria-pressed={crosshairEnabled}
               onClick={() => setCrosshairEnabled((enabled) => !enabled)}
-              className={`grid h-10 w-9 place-items-center rounded ${crosshairEnabled ? "text-[#4388d5]" : "text-[#333333]"}`}
+              className={`grid h-11 w-10 place-items-center rounded-md ${crosshairEnabled ? "text-[#4388d5]" : "text-[#222222]"}`}
             >
               <CrosshairToolIcon />
             </button>
@@ -941,7 +933,7 @@ export default function Home() {
               aria-label="Indicators menu"
               aria-expanded={chartMenu === "indicators"}
               onClick={() => setChartMenu((menu) => menu === "indicators" ? null : "indicators")}
-              className={`grid h-10 w-9 place-items-center rounded ${showMovingAverage ? "text-[#4388d5]" : "text-[#333333]"}`}
+              className="grid h-11 w-10 place-items-center rounded-md"
             >
               <IndicatorIcon />
             </button>
@@ -949,29 +941,29 @@ export default function Home() {
               aria-label="Timeframe menu"
               aria-expanded={chartMenu === "timeframe"}
               onClick={() => setChartMenu((menu) => menu === "timeframe" ? null : "timeframe")}
-              className="h-10 min-w-9 rounded px-1 text-[17px] font-semibold"
+              className="grid h-11 min-w-10 place-items-center rounded-md px-1 text-[16px] font-bold tracking-tight text-[#222222]"
             >
               {chartTimeframe}
             </button>
             <button
-              aria-label="Chart type menu"
-              aria-expanded={chartMenu === "style"}
-              onClick={() => setChartMenu((menu) => menu === "style" ? null : "style")}
-              className="grid h-10 w-9 place-items-center rounded"
-            >
-              <ChartTypeIcon chartStyle={chartStyle} />
-            </button>
-            <button
-              aria-label="Buy or sell limit order"
+              aria-label="Pending limit order"
               title="Pending limit order"
               onClick={openPendingOrder}
-              className="grid h-10 w-9 place-items-center rounded"
+              className="grid h-11 w-10 place-items-center rounded-md"
             >
-              <PendingOrderIcon />
+              <OneClickIcon />
+            </button>
+            <button
+              aria-label="New order"
+              title="New order"
+              onClick={() => { setShowOrder(true); }}
+              className="grid h-11 w-10 place-items-center rounded-md"
+            >
+              <ChartTradeIcon />
             </button>
           </nav>
         ) : (
-          <div className="flex items-center gap-5 text-[#454545]">
+          <div className={`flex items-center text-[#454545] ${tab === "Trade" ? "gap-[18px]" : "gap-5"}`}>
             {account.role === "admin" && <a href="/admin/" aria-label="Admin panel" title="Admin panel"><ShieldCheck size={23} /></a>}
             {tab === "History" ? (
             <>
@@ -987,18 +979,29 @@ export default function Home() {
           ) : (
             <>
               {tab === "Trade" && (
-                <button aria-label="Wallet" onClick={openBalanceMenu} className="text-[#454545] transition-opacity active:opacity-60">
+                <button
+                  aria-label="Wallet"
+                  aria-expanded={showBalanceMenu}
+                  onClick={openBalanceMenu}
+                  className="grid h-8 w-8 place-items-center transition-opacity active:opacity-60"
+                >
                   <WalletIcon />
                 </button>
               )}
-              <button aria-label="Sort" className="text-[#454545]"><ArrowDownUp size={23} /></button>
-              <button aria-label="New order" onClick={() => { setTab("Trade"); setShowOrder(true); }} className="text-[#454545]"><PlusSquare size={25} /></button>
+              <button aria-label="Sort" className="grid h-8 w-8 place-items-center text-[#454545]"><ArrowDownUp size={23} strokeWidth={2.1} /></button>
+              <button
+                aria-label="New order"
+                onClick={() => { setTab("Trade"); setShowOrder(true); }}
+                className="grid h-8 w-8 place-items-center"
+              >
+                <NewOrderIcon />
+              </button>
             </>
           )}
           </div>
         )}
         {tab === "Charts" && chartMenu && (
-          <div className="absolute right-3 top-[58px] z-30 min-w-44 rounded-lg border border-[#d6d6d6] bg-white py-1 shadow-lg">
+          <div className="absolute right-3 top-[58px] z-30 min-w-48 rounded-lg border border-[#d6d6d6] bg-white py-1 shadow-lg">
             {chartMenu === "timeframe" && (Object.keys(timeframeSeconds) as ChartTimeframe[]).map((timeframe) => (
               <button
                 key={timeframe}
@@ -1010,72 +1013,80 @@ export default function Home() {
               </button>
             ))}
             {chartMenu === "indicators" && (
-              <button
-                onClick={() => setShowMovingAverage((visible) => !visible)}
-                className="flex h-11 w-full items-center justify-between gap-5 px-4 text-left text-sm text-[#333]"
-              >
-                <span>Moving Average (20)</span>
-                <span aria-hidden="true">{showMovingAverage ? "✓" : ""}</span>
-              </button>
+              <>
+                <button
+                  onClick={() => setShowMovingAverage((visible) => !visible)}
+                  className="flex h-11 w-full items-center justify-between gap-5 px-4 text-left text-sm text-[#333]"
+                >
+                  <span>Moving Average (20)</span>
+                  <span aria-hidden="true">{showMovingAverage ? "✓" : ""}</span>
+                </button>
+                <div className="my-1 border-t border-[#ececec]" />
+                {([
+                  ["candles", "Candlesticks"],
+                  ["bars", "Bars"],
+                  ["line", "Line"],
+                ] as const).map(([style, label]) => (
+                  <button
+                    key={style}
+                    onClick={() => { setChartStyle(style); setChartMenu(null); }}
+                    className={`flex h-10 w-full items-center justify-between px-4 text-left text-sm ${chartStyle === style ? "font-semibold text-[#347fc2]" : "text-[#333]"}`}
+                  >
+                    {label}
+                    {chartStyle === style && <span aria-hidden="true">✓</span>}
+                  </button>
+                ))}
+              </>
             )}
-            {chartMenu === "style" && ([
-              ["candles", "Candlesticks"],
-              ["bars", "Bars"],
-              ["line", "Line"],
-            ] as const).map(([style, label]) => (
-              <button
-                key={style}
-                onClick={() => { setChartStyle(style); setChartMenu(null); }}
-                className={`flex h-10 w-full items-center justify-between px-4 text-left text-sm ${chartStyle === style ? "font-semibold text-[#347fc2]" : "text-[#333]"}`}
-              >
-                {label}
-                {chartStyle === style && <span aria-hidden="true">✓</span>}
-              </button>
-            ))}
           </div>
         )}
       </header>
 
       {tab === "Trade" && (
-        <div>
-          <section className="px-4 pb-4 pt-3 sm:px-6">
-            {[
-              ["Balance:", account.balance],
-              ["Equity:", account.equity],
-              ["Margin:", account.usedMargin],
-              ["Free margin:", account.freeMargin],
-              ["Margin Level (%):", account.marginLevel],
-            ].map(([label, value]) => value !== undefined && (
-              <div key={label} className="flex h-10 items-center text-[15px] font-semibold">
-                <span className="shrink-0">{label}</span>
-                <span className="mx-3 min-w-2 flex-1 overflow-hidden whitespace-nowrap tracking-[5px] text-[#dedede]">······························</span>
-                <span className="shrink-0 tabular-nums">{value === null ? "—" : money(value)}</span>
-              </div>
+        <div className={showBalanceMenu ? "pointer-events-none select-none" : undefined}>
+          <section className={`border-b border-[#d8d8d8] px-4 pt-1 sm:px-5 ${showBalanceMenu ? "pb-3" : "pb-2"}`}>
+            {(showBalanceMenu
+              ? [
+                  ["Balance:", money(account.balance)],
+                  ["Equity:", money(String(Number(account.balance) + floating))],
+                  ["Free margin:", money(account.freeMargin)],
+                ]
+              : [
+                  ["Balance:", money(account.balance)],
+                  ["Equity:", money(String(Number(account.balance) + floating))],
+                  ["Margin:", money(account.usedMargin)],
+                  ["Free margin:", money(account.freeMargin)],
+                  ["Margin Level (%):", account.marginLevel == null ? "—" : money(account.marginLevel)],
+                ]
+            ).map(([label, value]) => (
+              <TradeMetricRow key={label} label={label} value={value} />
             ))}
           </section>
 
-          <section>
-            <div className="flex h-12 items-center justify-between bg-[#e6e6e8] px-4 text-[15px] font-semibold text-[#77797d]">
-              <span>Positions</span>
-              <Ellipsis size={23} />
-            </div>
-            {livePositions.map((position) => (
-              <article key={position.id} className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2 transition-[background-color] duration-300">
-                <div className="min-w-0">
-                  <p className="text-[16px] font-bold leading-6">
-                    {position.symbol}, <span className={position.direction === "BUY" ? "text-[#6498e4]" : "text-[#d7747b]"}>{position.direction.toLowerCase()} {position.volume}</span>
-                  </p>
-                  <p className="text-[15px] font-semibold leading-5 text-[#777777] tabular-nums">
-                    {Number(position.entryPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })} ↗ {Number(position.currentPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}
-                  </p>
-                </div>
-                <div className="ml-3 flex shrink-0 flex-col items-end gap-1">
-                  <strong className={`text-[18px] tabular-nums transition-colors duration-200 ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
-                  <button onClick={() => void closePosition(position.id)} className="text-[11px] text-slate-500">Close</button>
-                </div>
-              </article>
-            ))}
-          </section>
+          {!showBalanceMenu && (
+            <section>
+              <div className="flex h-12 items-center justify-between bg-[#e6e6e8] px-4 text-[15px] font-semibold text-[#77797d]">
+                <span>Positions</span>
+                <Ellipsis size={23} />
+              </div>
+              {livePositions.map((position) => (
+                <article key={position.id} className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2 transition-[background-color] duration-300">
+                  <div className="min-w-0">
+                    <p className="text-[16px] font-bold leading-6">
+                      {position.symbol}, <span className={position.direction === "BUY" ? "text-[#6498e4]" : "text-[#d7747b]"}>{position.direction.toLowerCase()} {position.volume}</span>
+                    </p>
+                    <p className="text-[15px] font-semibold leading-5 text-[#777777] tabular-nums">
+                      {Number(position.entryPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })} ↗ {Number(position.currentPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                    </p>
+                  </div>
+                  <div className="ml-3 flex shrink-0 flex-col items-end gap-1">
+                    <strong className={`text-[18px] tabular-nums transition-colors duration-200 ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
+                    <button onClick={() => void closePosition(position.id)} className="text-[11px] text-slate-500">Close</button>
+                  </div>
+                </article>
+              ))}
+            </section>
+          )}
         </div>
       )}
 
@@ -1339,50 +1350,50 @@ export default function Home() {
 
       {showBalanceMenu && (
         <div
-          className="fixed inset-0 z-30 flex items-end justify-center bg-black/45 transition-opacity duration-300"
+          className="fixed inset-0 z-30 flex items-end justify-center bg-[#00000073] transition-opacity duration-300"
           onClick={closeBalanceMenu}
         >
           <section
             role="dialog"
             aria-modal="true"
             aria-label="Balance"
-            className="w-full max-w-md rounded-t-[18px] bg-white text-[#111] shadow-[0_-8px_28px_rgba(0,0,0,0.12)]"
+            className="w-full max-w-md rounded-t-[16px] bg-white text-[#111] shadow-[0_-4px_24px_rgba(0,0,0,0.14)]"
             style={{ animation: "slideUp 220ms ease-out" }}
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex flex-col items-center pt-2">
-              <span aria-hidden="true" className="mb-1 h-1 w-10 rounded-full bg-[#d0d0d0]" />
+            <div className="flex flex-col items-center pt-[10px]">
+              <span aria-hidden="true" className="h-[4px] w-[36px] rounded-full bg-[#d5d5d5]" />
             </div>
-            <div className="flex h-14 items-center justify-between border-b border-[#e8e8e8] px-5">
-              <h2 className="text-[20px] font-semibold tracking-tight">
+            <div className="flex h-[52px] items-center justify-between border-b border-[#e6e6e6] px-5">
+              <h2 className="text-[19px] font-bold tracking-tight text-[#111]">
                 {balanceAction === "menu" ? "Balance" : balanceAction === "deposit" ? "Deposit" : "Withdrawal"}
               </h2>
               <button
                 aria-label="Close balance menu"
                 onClick={closeBalanceMenu}
-                className="grid h-9 w-9 place-items-center rounded-full text-[#555] transition-colors active:bg-[#f2f2f2]"
+                className="grid h-9 w-9 place-items-center text-[#555] transition-colors active:bg-[#f2f2f2]"
               >
-                <X size={22} strokeWidth={2.1} />
+                <X size={22} strokeWidth={2} />
               </button>
             </div>
 
             {balanceAction === "menu" ? (
-              <ul className="pb-[max(12px,env(safe-area-inset-bottom))] pt-1">
+              <ul className="pb-[max(10px,env(safe-area-inset-bottom))]">
                 <li>
                   <button
                     onClick={() => { setBalanceAction("deposit"); setBalanceError(""); setBalanceAmount("100.00"); }}
-                    className="flex h-[58px] w-full items-center gap-4 px-5 text-left text-[17px] transition-colors active:bg-[#f7f7f7]"
+                    className="flex h-[56px] w-full items-center gap-[14px] px-5 text-left text-[17px] font-normal text-[#111] transition-colors active:bg-[#f5f5f5]"
                   >
-                    <span className="text-[#333]"><DepositIcon /></span>
+                    <span className="grid h-6 w-6 place-items-center text-[#333]"><DepositIcon /></span>
                     Deposit
                   </button>
                 </li>
                 <li>
                   <button
                     onClick={() => { setBalanceAction("withdrawal"); setBalanceError(""); setBalanceAmount("100.00"); }}
-                    className="flex h-[58px] w-full items-center gap-4 px-5 text-left text-[17px] transition-colors active:bg-[#f7f7f7]"
+                    className="flex h-[56px] w-full items-center gap-[14px] px-5 text-left text-[17px] font-normal text-[#111] transition-colors active:bg-[#f5f5f5]"
                   >
-                    <span className="text-[#333]"><WithdrawalIcon /></span>
+                    <span className="grid h-6 w-6 place-items-center text-[#333]"><WithdrawalIcon /></span>
                     Withdrawal
                   </button>
                 </li>
