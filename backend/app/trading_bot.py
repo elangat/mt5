@@ -9,8 +9,8 @@ BOT_PROFIT_MULTIPLIER = Decimal("5")
 
 def bot_hold_duration_seconds(
     position_id: int,
-    minimum_seconds: int = 30,
-    maximum_seconds: int = 45,
+    minimum_seconds: int = 3,
+    maximum_seconds: int = 8,
 ) -> int:
     if position_id < 1:
         raise ValueError("position_id must be positive")
@@ -105,7 +105,8 @@ def adjusted_bot_pnl(net_pnl: Decimal) -> Decimal:
 
 
 def random_bot_profit_target() -> Decimal:
-    target_cents = random.randrange(500, 2001, 5)
+    # Tight credited targets so paper take-profits fill within a few seconds.
+    target_cents = random.randrange(100, 401, 5)
     return Decimal(target_cents) / Decimal("100")
 
 
@@ -178,12 +179,13 @@ def entry_batch_size(
     open_positions: int,
     maximum_positions: int,
 ) -> int:
+    """Open one position per cycle so scale-ins load smoothly with live entry prices."""
     if abs(change) <= minimum_change:
         return 0
     slots = max(0, min(maximum_positions, 5) - open_positions)
     if slots == 0:
         return 0
-    return slots if open_positions else 1
+    return 1
 
 
 def position_exit_reason(

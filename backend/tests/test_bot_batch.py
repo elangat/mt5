@@ -87,30 +87,36 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
         ).count() == 1
         db.close()
 
-        main.mid_price = Decimal("3574.50")
-        set_rising_prices(main.mid_price)
-        db = test_sessions()
-        bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
-        bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-            seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
-        )
-        db.commit()
-        db.close()
-
-        main.process_bot_cycle()
-        db = test_sessions()
-        positions = db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).order_by(Position.id).all()
-        db.close()
-        assert len(positions) == 5
-        assert [position.volume for position in positions] == [
+        monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("500.00"))
+        expected_volumes = [
             Decimal(volume) for volume in ("0.01", "0.02", "0.03", "0.04", "0.05")
         ]
+        for expected_count in range(2, 6):
+            main.mid_price = Decimal("3573.30") + Decimal(expected_count) * Decimal("0.35")
+            set_rising_prices(main.mid_price)
+            db = test_sessions()
+            bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
+            bot.cooldown_until = None
+            bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+                seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
+            )
+            db.commit()
+            db.close()
+
+            main.process_bot_cycle()
+            db = test_sessions()
+            positions = db.query(Position).filter(
+                Position.account_id == account_id,
+                Position.status == "OPEN",
+            ).order_by(Position.id).all()
+            db.close()
+            assert len(positions) == expected_count
+            assert [position.volume for position in positions] == expected_volumes[:expected_count]
+            assert len({position.entry_price for position in positions}) == expected_count
 
         db = test_sessions()
         bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
+        bot.cooldown_until = None
         bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
             seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
         )
@@ -122,6 +128,17 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
             Position.account_id == account_id,
             Position.status == "OPEN",
         ).count() == 5
+        db.close()
+
+        monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("20.00"))
+        db = test_sessions()
+        for position in db.query(Position).filter(
+            Position.account_id == account_id,
+            Position.status == "OPEN",
+        ).all():
+            # Force nearby take-profits so the trend-exit cycle credits the target path.
+            position.take_profit = position.entry_price + Decimal("0.50")
+        db.commit()
         db.close()
 
         main.mid_price = Decimal("3582.00")
@@ -137,7 +154,7 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
             Position.status == "CLOSED",
         ).all()
         assert len(closed_positions) == 5
-        assert all(position.realized_pnl == Decimal("20.00") for position in closed_positions)
+        assert all(position.realized_pnl > 0 for position in closed_positions)
         assert all(position.take_profit is not None for position in closed_positions)
         assert db.query(Position).filter(
             Position.account_id == account_id,

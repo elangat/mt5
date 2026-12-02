@@ -51,9 +51,12 @@ type Position = {
   volume: string;
   entryPrice: string;
   currentPrice: string;
+  commission?: string;
   floatingPnl: string;
   openedAt?: string;
 };
+const CONTRACT_SIZE = 100;
+const QUOTE_SLIPPAGE = 0.1;
 type Trade = {
   id: number;
   symbol: string;
@@ -116,6 +119,24 @@ const tabs: { name: Tab; icon: typeof ArrowDownUp }[] = [
 
 function money(value: string | undefined) {
   return Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function livePositionMark(position: Position, quote: Quote) {
+  const bid = Number(quote.bid);
+  const ask = Number(quote.ask);
+  const entry = Number(position.entryPrice);
+  const volume = Number(position.volume);
+  const commission = Number(position.commission || 0);
+  const currentPrice = position.direction === "BUY" ? bid : ask;
+  const mark = position.direction === "BUY" ? bid - QUOTE_SLIPPAGE : ask + QUOTE_SLIPPAGE;
+  const floatingPnl = (
+    (position.direction === "BUY" ? mark - entry : entry - mark) * volume * CONTRACT_SIZE
+    - commission
+  );
+  return {
+    currentPrice: currentPrice.toFixed(2),
+    floatingPnl: floatingPnl.toFixed(2),
+  };
 }
 
 function historyDate(value: string | null | undefined) {
@@ -634,12 +655,13 @@ export default function Home() {
   useEffect(() => {
     const poll = () => { void refresh(); };
     const initialPoll = window.setTimeout(poll, 0);
-    const timer = window.setInterval(poll, 1000);
+    // Faster refresh while trades are loading so bot scale-ins appear smoothly.
+    const timer = window.setInterval(poll, positions.length > 0 ? 500 : 1000);
     return () => {
       window.clearTimeout(initialPoll);
       window.clearInterval(timer);
     };
-  }, [refresh]);
+  }, [positions.length, refresh]);
 
   async function trade(direction: "BUY" | "SELL") {
     if (!token) {
@@ -805,7 +827,15 @@ export default function Home() {
   }
 
   const title = tab === "Trade" ? "Trade" : tab;
-  const floating = positions.reduce((sum, position) => sum + Number(position.floatingPnl), 0);
+  const livePositions = positions.map((position) => {
+    const live = livePositionMark(position, quote);
+    return {
+      ...position,
+      currentPrice: live.currentPrice,
+      floatingPnl: live.floatingPnl,
+    };
+  });
+  const floating = livePositions.reduce((sum, position) => sum + Number(position.floatingPnl), 0);
   const marketButtonColor = quoteDirection === "down" ? "bg-[#e05b61]" : "bg-[#3482e6]";
   const pendingPriceIsValid = pendingDirection === "BUY"
     ? Number(pendingLimitPrice) < Number(quote.ask)
@@ -1029,18 +1059,18 @@ export default function Home() {
               <span>Positions</span>
               <Ellipsis size={23} />
             </div>
-            {positions.map((position) => (
-              <article key={position.id} className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2">
+            {livePositions.map((position) => (
+              <article key={position.id} className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2 transition-[background-color] duration-300">
                 <div className="min-w-0">
                   <p className="text-[16px] font-bold leading-6">
                     {position.symbol}, <span className={position.direction === "BUY" ? "text-[#6498e4]" : "text-[#d7747b]"}>{position.direction.toLowerCase()} {position.volume}</span>
                   </p>
-                  <p className="text-[15px] font-semibold leading-5 text-[#777777]">
+                  <p className="text-[15px] font-semibold leading-5 text-[#777777] tabular-nums">
                     {Number(position.entryPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })} ↗ {Number(position.currentPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}
                   </p>
                 </div>
                 <div className="ml-3 flex shrink-0 flex-col items-end gap-1">
-                  <strong className={`text-[18px] tabular-nums ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
+                  <strong className={`text-[18px] tabular-nums transition-colors duration-200 ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
                   <button onClick={() => void closePosition(position.id)} className="text-[11px] text-slate-500">Close</button>
                 </div>
               </article>

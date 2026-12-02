@@ -26,6 +26,7 @@ from app.trading_bot import (
     bot_profit_target_price,
     entry_batch_size,
     momentum_change,
+    momentum_signal,
     next_scale_volume,
     random_bot_profit_target,
     position_exit_reason,
@@ -43,13 +44,16 @@ BOT_MIN_MOMENTUM = Decimal(os.getenv("BOT_MIN_MOMENTUM", "0.05"))
 BOT_MIN_TREND_GAP = Decimal(os.getenv("BOT_MIN_TREND_GAP", "0.10"))
 BOT_MIN_TREND_MOVE = Decimal(os.getenv("BOT_MIN_TREND_MOVE", "0.20"))
 BOT_MAX_SPREAD = Decimal(os.getenv("BOT_MAX_SPREAD", "0.40"))
-BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "8"))
+BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "1"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
-BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "20"))
-BOT_MIN_HOLD_SECONDS = int(os.getenv("BOT_MIN_HOLD_SECONDS", "30"))
-BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "45"))
+BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "3"))
+BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "20"))
+BOT_MIN_HOLD_SECONDS = int(os.getenv("BOT_MIN_HOLD_SECONDS", "3"))
+BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "8"))
 if BOT_MIN_HOLD_SECONDS < 1 or BOT_MAX_HOLD_SECONDS < BOT_MIN_HOLD_SECONDS:
     raise ValueError("Bot hold duration configuration must be a positive, ordered range")
+if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
+    raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = 0.25
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
@@ -298,7 +302,15 @@ def create_virtual_close(
         idempotency_key=f"position-close-{position.id}",
     ))
     if bot is not None:
-        bot.cooldown_until = utc_now_naive() + timedelta(seconds=BOT_COOLDOWN_SECONDS)
+        remaining_open = db.query(Position).filter(
+            Position.account_id == account.id,
+            Position.status == "OPEN",
+            Position.id != position.id,
+            Position.execution_source == "BOT",
+        ).count()
+        # Only pause re-entry once the basket is flat so scale-ins stay in quick succession.
+        if remaining_open == 0:
+            bot.cooldown_until = utc_now_naive() + timedelta(seconds=BOT_COOLDOWN_SECONDS)
         if bot.enabled:
             bot.status_message = f"Position closed by {reason.replace('_', ' ')}"
     return pnl
@@ -392,9 +404,29 @@ def process_bot_cycle() -> None:
                 Position.status == "OPEN",
             ).all()
 
+            if open_positions:
+                idle_for = 0.0
+            else:
+                idle_anchor = bot.last_trade_at
+                if bot.cooldown_until is not None:
+                    idle_anchor = max(idle_anchor, bot.cooldown_until) if idle_anchor else bot.cooldown_until
+                idle_for = (
+                    max(0.0, (now - idle_anchor).total_seconds())
+                    if idle_anchor is not None
+                    else float(BOT_MAX_IDLE_SECONDS)
+                )
             if bot.cooldown_until and bot.cooldown_until > now:
-                bot.status_message = "Waiting: re-entry cooldown"
-                continue
+                # Hard cap: never remain idle longer than BOT_MAX_IDLE_SECONDS.
+                flat_for = (
+                    max(0.0, (now - bot.last_trade_at).total_seconds())
+                    if bot.last_trade_at is not None
+                    else float(BOT_MAX_IDLE_SECONDS)
+                )
+                if not open_positions and flat_for >= BOT_MAX_IDLE_SECONDS:
+                    bot.cooldown_until = None
+                else:
+                    bot.status_message = "Waiting: re-entry cooldown"
+                    continue
             if any(position.execution_source != "BOT" for position in open_positions):
                 bot.status_message = "Waiting: close manual positions before bot entries"
                 continue
@@ -403,6 +435,14 @@ def process_bot_cycle() -> None:
                 continue
             price_change = momentum_change(prices)
             direction = confirmed_direction
+            if direction is None and not open_positions:
+                # Escalate entry aggression before the 20s idle cap.
+                if idle_for >= BOT_MAX_IDLE_SECONDS:
+                    direction = momentum_signal(prices) or (
+                        "BUY" if (price_change or Decimal("0")) >= 0 else "SELL"
+                    )
+                elif idle_for >= max(8, BOT_MAX_IDLE_SECONDS // 2):
+                    direction = momentum_signal(prices, BOT_MIN_MOMENTUM)
             if direction is None:
                 bot.status_message = "Waiting for trend and momentum alignment"
                 continue
@@ -740,6 +780,7 @@ def positions(authorization: str | None = Header(default=None)):
             "currentPrice": str(bid if position.direction == "BUY" else ask),
             "stopLoss": str(position.stop_loss) if position.stop_loss is not None else None,
             "takeProfit": str(position.take_profit) if position.take_profit is not None else None,
+            "commission": str(position.commission),
             "floatingPnl": str(floating),
             "openedAt": position.opened_at.isoformat(),
         })

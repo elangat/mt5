@@ -18,11 +18,11 @@ from app.trading_bot import (
 
 
 def test_bot_hold_duration_is_stable_per_position_and_within_requested_range():
-    durations = [bot_hold_duration_seconds(position_id) for position_id in range(1, 101)]
+    durations = [bot_hold_duration_seconds(position_id, 3, 8) for position_id in range(1, 101)]
 
-    assert all(30 <= duration <= 45 for duration in durations)
+    assert all(3 <= duration <= 8 for duration in durations)
     assert len(set(durations)) > 1
-    assert bot_hold_duration_seconds(42) == bot_hold_duration_seconds(42)
+    assert bot_hold_duration_seconds(42, 3, 8) == bot_hold_duration_seconds(42, 3, 8)
 
 
 def test_momentum_signal_waits_until_it_has_enough_ticks():
@@ -102,7 +102,7 @@ def test_bot_pnl_multiplier_increases_profit_and_halves_loss():
 def test_random_bot_profit_target_stays_within_requested_range():
     targets = [random_bot_profit_target() for _ in range(100)]
 
-    assert all(Decimal("5.00") <= target <= Decimal("20.00") for target in targets)
+    assert all(Decimal("1.00") <= target <= Decimal("4.00") for target in targets)
     assert all(target * 100 % 5 == 0 for target in targets)
 
 
@@ -150,13 +150,13 @@ def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_cappe
     assert next_scale_volume(base, [Decimal("0.05")], Decimal("0.05")) is None
 
 
-def test_entry_batch_opens_one_initial_position_then_fills_available_slots():
+def test_entry_batch_opens_one_position_per_cycle_for_smooth_scale_in():
     threshold = Decimal("0.05")
 
     assert entry_batch_size(Decimal("0.08"), threshold, 0, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 0, 5) == 1
-    assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 4
-    assert entry_batch_size(Decimal("0.12"), threshold, 2, 5) == 3
+    assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 1
+    assert entry_batch_size(Decimal("0.12"), threshold, 2, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 4, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 5, 5) == 0
     assert entry_batch_size(Decimal("0.04"), threshold, 0, 5) == 0
