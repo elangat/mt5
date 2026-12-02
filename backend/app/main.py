@@ -50,12 +50,13 @@ BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "3"))
 BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "20"))
 BOT_MIN_HOLD_SECONDS = int(os.getenv("BOT_MIN_HOLD_SECONDS", "3"))
 BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "8"))
+BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.03"))
 if BOT_MIN_HOLD_SECONDS < 1 or BOT_MAX_HOLD_SECONDS < BOT_MIN_HOLD_SECONDS:
     raise ValueError("Bot hold duration configuration must be a positive, ordered range")
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-DEMO_TICK_INTERVAL_SECONDS = 0.25
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.12"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 CORS_ORIGINS = [
     origin.strip()
@@ -485,10 +486,10 @@ def process_bot_cycle() -> None:
             margin_limit_reached = False
             scale_volume_limit_reached = False
             for _ in range(batch_size):
-                if open_positions:
+                if open_positions or planned_volumes:
                     volume = next_scale_volume(
                         BOT_VOLUME,
-                        [position.volume for position in open_positions],
+                        [position.volume for position in open_positions] + planned_volumes,
                         last_bot_volume,
                     )
                     if volume is None:
@@ -530,12 +531,18 @@ def process_bot_cycle() -> None:
                     bot.status_message = "Trade skipped: no eligible entry"
                 continue
             batch_size = len(planned_volumes)
-            stop_loss = execution - BOT_STOP_DISTANCE if direction == "BUY" else execution + BOT_STOP_DISTANCE
-            for volume in planned_volumes:
+            for index, volume in enumerate(planned_volumes):
+                # Stagger entries slightly so scaled trades show live, distinct prices.
+                staggered = (
+                    execution + (BOT_SCALE_PRICE_STEP * index)
+                    if direction == "BUY"
+                    else execution - (BOT_SCALE_PRICE_STEP * index)
+                )
+                stop_loss = staggered - BOT_STOP_DISTANCE if direction == "BUY" else staggered + BOT_STOP_DISTANCE
                 commission = COMMISSION_PER_LOT * volume
                 take_profit = bot_profit_target_price(
                     direction,
-                    execution,
+                    staggered,
                     volume,
                     commission,
                     random_bot_profit_target(),
@@ -547,7 +554,7 @@ def process_bot_cycle() -> None:
                     symbol="XAUUSD",
                     direction=direction,
                     volume=volume,
-                    entry_price=execution,
+                    entry_price=staggered,
                     stop_loss=stop_loss,
                     take_profit=take_profit,
                     commission=commission,
@@ -555,7 +562,7 @@ def process_bot_cycle() -> None:
                 ))
             bot.last_trade_at = now
             total_positions = len(open_positions) + batch_size
-            action = "opened initial" if not open_positions else "added"
+            action = "opened initial" if not open_positions else "scaled into"
             bot.status_message = f"Automatically {action} {batch_size} {direction} position(s); {total_positions}/5 open"
         db.commit()
     except Exception:
@@ -1185,9 +1192,12 @@ async def websocket_endpoint(websocket: WebSocket):
 
 async def demo_feed() -> None:
     global mid_price
+    drift = Decimal("0")
     while True:
-        change = Decimal(str(random.uniform(-0.18, 0.18)))
-        mid_price = max(Decimal("3000"), mid_price + change)
+        # Smaller, mean-reverting ticks keep price/PnL movement smooth on the Trade screen.
+        drift = (drift * Decimal("0.82")) + Decimal(str(random.uniform(-0.05, 0.05)))
+        noise = Decimal(str(random.uniform(-0.04, 0.04)))
+        mid_price = max(Decimal("3000"), mid_price + drift + noise)
         recent_prices.append(mid_price)
         await asyncio.to_thread(process_pending_orders)
         await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)

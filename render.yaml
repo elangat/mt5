@@ -23,6 +23,10 @@ services:
         value: "3"
       - key: BOT_MAX_HOLD_SECONDS
         value: "8"
+      - key: DEMO_TICK_INTERVAL_SECONDS
+        value: "0.12"
+      - key: BOT_SCALE_PRICE_STEP
+        value: "0.03"
   - type: web
     name: mt5-web
     runtime: static

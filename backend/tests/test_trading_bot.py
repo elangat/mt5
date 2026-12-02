@@ -150,13 +150,13 @@ def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_cappe
     assert next_scale_volume(base, [Decimal("0.05")], Decimal("0.05")) is None
 
 
-def test_entry_batch_opens_one_position_per_cycle_for_smooth_scale_in():
+def test_entry_batch_opens_one_then_fills_remaining_when_scaling():
     threshold = Decimal("0.05")
 
     assert entry_batch_size(Decimal("0.08"), threshold, 0, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 0, 5) == 1
-    assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 1
-    assert entry_batch_size(Decimal("0.12"), threshold, 2, 5) == 1
+    assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 4
+    assert entry_batch_size(Decimal("0.12"), threshold, 2, 5) == 3
     assert entry_batch_size(Decimal("0.12"), threshold, 4, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 5, 5) == 0
     assert entry_batch_size(Decimal("0.04"), threshold, 0, 5) == 0

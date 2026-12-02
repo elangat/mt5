@@ -120,6 +120,17 @@ function money(value: string | undefined) {
   return Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function compactProfit(value: number) {
+  const sign = value < 0 ? "-" : "";
+  const absolute = Math.abs(value);
+  if (absolute >= 1000) {
+    const thousands = absolute / 1000;
+    const digits = thousands >= 100 ? 0 : thousands >= 10 ? 1 : 2;
+    return `${sign}${thousands.toFixed(digits).replace(/\.0+$/, "").replace(/(\.\d)0$/, "$1")}k`;
+  }
+  return `${sign}${absolute.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function livePositionMark(position: Position, quote: Quote) {
   const bid = Number(quote.bid);
   const ask = Number(quote.ask);
@@ -645,8 +656,8 @@ export default function Home() {
   useEffect(() => {
     const poll = () => { void refresh(); };
     const initialPoll = window.setTimeout(poll, 0);
-    // Faster refresh while trades are loading so bot scale-ins appear smoothly.
-    const timer = window.setInterval(poll, positions.length > 0 ? 500 : 1000);
+    // Fast poll while trades are open so multi-leg bot scale-ins appear quickly.
+    const timer = window.setInterval(poll, positions.length > 0 ? 250 : 1000);
     return () => {
       window.clearTimeout(initialPoll);
       window.clearInterval(timer);
@@ -817,12 +828,36 @@ export default function Home() {
   }
 
   const title = tab === "Trade" ? "Trade" : tab;
+  const [smoothMarks, setSmoothMarks] = useState<Record<number, { price: number; pnl: number }>>({});
+  useEffect(() => {
+    let frame = 0;
+    const animate = () => {
+      setSmoothMarks((previous) => {
+        const next: Record<number, { price: number; pnl: number }> = {};
+        for (const position of positions) {
+          const live = livePositionMark(position, quote);
+          const targetPrice = Number(live.currentPrice);
+          const targetPnl = Number(live.floatingPnl);
+          const current = previous[position.id] ?? { price: targetPrice, pnl: targetPnl };
+          next[position.id] = {
+            price: current.price + (targetPrice - current.price) * 0.28,
+            pnl: current.pnl + (targetPnl - current.pnl) * 0.28,
+          };
+        }
+        return next;
+      });
+      frame = window.requestAnimationFrame(animate);
+    };
+    frame = window.requestAnimationFrame(animate);
+    return () => window.cancelAnimationFrame(frame);
+  }, [positions, quote]);
   const livePositions = positions.map((position) => {
     const live = livePositionMark(position, quote);
+    const smooth = smoothMarks[position.id];
     return {
       ...position,
-      currentPrice: live.currentPrice,
-      floatingPnl: live.floatingPnl,
+      currentPrice: (smooth?.price ?? Number(live.currentPrice)).toFixed(2),
+      floatingPnl: (smooth?.pnl ?? Number(live.floatingPnl)).toFixed(2),
     };
   });
   const floating = livePositions.reduce((sum, position) => sum + Number(position.floatingPnl), 0);
@@ -1465,8 +1500,16 @@ export default function Home() {
               {name === "Messages" ? <MessagesTabIcon /> : name === "Trade" ? <TradeTabIcon /> : <Icon size={22} strokeWidth={2.2} />}
             </span>
             {name === "Trade" ? (
-              <span className={`mt-0.5 rounded-full px-2.5 py-[2px] text-[12px] font-semibold tabular-nums leading-none ${tab === "Trade" ? "bg-[#e8e8ea] text-[#2f2f2f]" : "bg-[#ececee] text-[#3a3a3a]"}`}>
-                {money(account.balance)}
+              <span className={`mt-0.5 rounded-full px-2.5 py-[2px] text-[12px] font-semibold tabular-nums leading-none ${
+                floating > 0
+                  ? "bg-[#e8f1fb] text-[#397fc8]"
+                  : floating < 0
+                    ? "bg-[#f8e9ea] text-[#d7747b]"
+                    : tab === "Trade"
+                      ? "bg-[#e8e8ea] text-[#2f2f2f]"
+                      : "bg-[#ececee] text-[#3a3a3a]"
+              }`}>
+                {compactProfit(floating)}
               </span>
             ) : name}
           </button>
