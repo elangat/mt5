@@ -81,11 +81,14 @@ type Position = {
   entryPrice: string;
   currentPrice: string;
   commission?: string;
+  executionSource?: string;
   floatingPnl: string;
   openedAt?: string;
 };
 const CONTRACT_SIZE = 100;
 const QUOTE_SLIPPAGE = 0.1;
+const BOT_PROFIT_MULTIPLIER = 5;
+const BOT_LOSS_MULTIPLIER = 0.5;
 type Trade = {
   id: number;
   symbol: string;
@@ -239,6 +242,12 @@ function compactProfit(value: number) {
   return `${sign}${absolute.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function adjustBotDisplayedPnl(netPnl: number) {
+  if (netPnl > 0) return netPnl * BOT_PROFIT_MULTIPLIER;
+  if (netPnl < 0) return netPnl * BOT_LOSS_MULTIPLIER;
+  return 0;
+}
+
 function livePositionMark(position: Position, quote: Quote) {
   const bid = Number(quote.bid);
   const ask = Number(quote.ask);
@@ -247,10 +256,13 @@ function livePositionMark(position: Position, quote: Quote) {
   const commission = Number(position.commission || 0);
   const currentPrice = position.direction === "BUY" ? bid : ask;
   const mark = position.direction === "BUY" ? bid - QUOTE_SLIPPAGE : ask + QUOTE_SLIPPAGE;
-  const floatingPnl = (
+  let floatingPnl = (
     (position.direction === "BUY" ? mark - entry : entry - mark) * volume * CONTRACT_SIZE
     - commission
   );
+  if (position.executionSource === "BOT") {
+    floatingPnl = adjustBotDisplayedPnl(floatingPnl);
+  }
   return {
     currentPrice: currentPrice.toFixed(2),
     floatingPnl: floatingPnl.toFixed(2),

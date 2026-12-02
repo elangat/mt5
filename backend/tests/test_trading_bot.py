@@ -21,8 +21,25 @@ def test_bot_hold_duration_is_stable_per_position_and_within_requested_range():
     durations = [bot_hold_duration_seconds(position_id, 3, 8) for position_id in range(1, 101)]
 
     assert all(3 <= duration <= 8 for duration in durations)
+    assert max(durations) <= 30
     assert len(set(durations)) > 1
     assert bot_hold_duration_seconds(42, 3, 8) == bot_hold_duration_seconds(42, 3, 8)
+    assert max(bot_hold_duration_seconds(position_id, 1, 60) for position_id in range(1, 40)) <= 30
+
+
+def test_position_timeout_handles_timezone_aware_opened_at():
+    opened_at = datetime.now(timezone.utc) - timedelta(seconds=31)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    assert position_exit_reason(
+        "BUY",
+        Decimal("100"),
+        Decimal("100.2"),
+        None,
+        Decimal("200"),
+        opened_at,
+        now,
+        timedelta(seconds=8),
+    ) == "timeout"
 
 
 def test_momentum_signal_waits_until_it_has_enough_ticks():

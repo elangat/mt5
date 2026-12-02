@@ -1,10 +1,19 @@
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import random
 
 
 BOT_PROFIT_MULTIPLIER = Decimal("5")
+BOT_LOSS_MULTIPLIER = Decimal("0.5")
+BOT_ABSOLUTE_MAX_HOLD_SECONDS = 30
+
+
+def as_naive_utc(value: datetime) -> datetime:
+    """Normalize DB timestamps so hold/timeout math never mixes aware vs naive."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def bot_hold_duration_seconds(
@@ -16,6 +25,8 @@ def bot_hold_duration_seconds(
         raise ValueError("position_id must be positive")
     if minimum_seconds < 1 or maximum_seconds < minimum_seconds:
         raise ValueError("hold duration range must be positive and ordered")
+    maximum_seconds = min(maximum_seconds, BOT_ABSOLUTE_MAX_HOLD_SECONDS)
+    minimum_seconds = min(minimum_seconds, maximum_seconds)
 
     # Seeding by position id keeps the pseudo-random timeout fixed across bot cycles.
     return random.Random(position_id).randint(minimum_seconds, maximum_seconds)
@@ -100,7 +111,12 @@ def should_take_profit_on_momentum_fade(
 
 
 def adjusted_bot_pnl(net_pnl: Decimal) -> Decimal:
-    multiplier = BOT_PROFIT_MULTIPLIER if net_pnl > 0 else Decimal("0.5")
+    if net_pnl > 0:
+        multiplier = BOT_PROFIT_MULTIPLIER
+    elif net_pnl < 0:
+        multiplier = BOT_LOSS_MULTIPLIER
+    else:
+        return Decimal("0.00")
     return (net_pnl * multiplier).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
@@ -209,6 +225,8 @@ def position_exit_reason(
         or (direction == "SELL" and exit_price <= take_profit)
     ):
         return "take_profit"
-    if now - opened_at >= max_duration:
+    held_for = as_naive_utc(now) - as_naive_utc(opened_at)
+    hard_cap = timedelta(seconds=BOT_ABSOLUTE_MAX_HOLD_SECONDS)
+    if held_for >= min(max_duration, hard_cap):
         return "timeout"
     return None

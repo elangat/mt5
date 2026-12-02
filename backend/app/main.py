@@ -22,6 +22,7 @@ from app.database import SessionLocal, init_db
 from app.models import AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
 from app.trading_bot import (
     adjusted_bot_pnl,
+    as_naive_utc,
     bot_hold_duration_seconds,
     bot_profit_target_price,
     entry_batch_size,
@@ -330,14 +331,28 @@ def money_value(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def position_mark_to_market(position: Position, bid: Decimal, ask: Decimal) -> Decimal:
-    exit_price = bid - SLIPPAGE if position.direction == "BUY" else ask + SLIPPAGE
+def position_mark_to_market(
+    position: Position,
+    bid: Decimal,
+    ask: Decimal,
+    *,
+    include_exit_slippage: bool = True,
+    apply_bot_multiplier: bool = False,
+) -> Decimal:
+    if include_exit_slippage:
+        exit_price = bid - SLIPPAGE if position.direction == "BUY" else ask + SLIPPAGE
+    else:
+        # Scale-in readiness ignores exit slippage so a small favorable move can unlock adds.
+        exit_price = bid if position.direction == "BUY" else ask
     raw_pnl = (
         (exit_price - position.entry_price)
         if position.direction == "BUY"
         else (position.entry_price - exit_price)
     ) * position.volume * CONTRACT_SIZE
-    return money_value(raw_pnl - position.commission)
+    pnl = money_value(raw_pnl - position.commission)
+    if apply_bot_multiplier and position.execution_source == "BOT":
+        return adjusted_bot_pnl(pnl)
+    return pnl
 
 
 def position_stop_risk(position: Position) -> Decimal:
@@ -376,7 +391,7 @@ def create_virtual_close(
         else (position.entry_price - exit_price)
     ) * position.volume * CONTRACT_SIZE
     pnl = money_value(raw_pnl - position.commission)
-    if bot is not None:
+    if bot is not None or position.execution_source == "BOT":
         pnl = adjusted_bot_pnl(pnl)
     position.status = "CLOSED"
     position.exit_price = exit_price
@@ -454,7 +469,7 @@ def process_bot_cycle() -> None:
                     ask,
                     position.stop_loss,
                     position.take_profit,
-                    position.opened_at,
+                    as_naive_utc(position.opened_at),
                     now,
                     timedelta(seconds=bot_hold_duration_seconds(
                         position.id,
@@ -494,22 +509,24 @@ def process_bot_cycle() -> None:
                 Position.status == "OPEN",
             ).all()
 
+            last_trade_at = as_naive_utc(bot.last_trade_at) if bot.last_trade_at else None
+            cooldown_until = as_naive_utc(bot.cooldown_until) if bot.cooldown_until else None
             if open_positions:
                 idle_for = 0.0
             else:
-                idle_anchor = bot.last_trade_at
-                if bot.cooldown_until is not None:
-                    idle_anchor = max(idle_anchor, bot.cooldown_until) if idle_anchor else bot.cooldown_until
+                idle_anchor = last_trade_at
+                if cooldown_until is not None:
+                    idle_anchor = max(idle_anchor, cooldown_until) if idle_anchor else cooldown_until
                 idle_for = (
                     max(0.0, (now - idle_anchor).total_seconds())
                     if idle_anchor is not None
                     else float(BOT_MAX_IDLE_SECONDS)
                 )
-            if bot.cooldown_until and bot.cooldown_until > now:
+            if cooldown_until and cooldown_until > now:
                 # Hard cap: never remain idle longer than BOT_MAX_IDLE_SECONDS.
                 flat_for = (
-                    max(0.0, (now - bot.last_trade_at).total_seconds())
-                    if bot.last_trade_at is not None
+                    max(0.0, (now - last_trade_at).total_seconds())
+                    if last_trade_at is not None
                     else float(BOT_MAX_IDLE_SECONDS)
                 )
                 if not open_positions and flat_for >= BOT_MAX_IDLE_SECONDS:
@@ -539,11 +556,19 @@ def process_bot_cycle() -> None:
             if any(position.direction != direction for position in open_positions):
                 bot.status_message = "Waiting: existing bot positions have opposite direction"
                 continue
-            if open_positions and bot.last_trade_at and now - bot.last_trade_at < timedelta(seconds=BOT_ADD_COOLDOWN_SECONDS):
+            if open_positions and last_trade_at and now - last_trade_at < timedelta(seconds=BOT_ADD_COOLDOWN_SECONDS):
                 bot.status_message = "Waiting: add-on cooldown"
                 continue
             if open_positions and sum(
-                (position_mark_to_market(position, bid, ask) for position in open_positions),
+                (
+                    position_mark_to_market(
+                        position,
+                        bid,
+                        ask,
+                        include_exit_slippage=False,
+                    )
+                    for position in open_positions
+                ),
                 Decimal("0"),
             ) <= 0:
                 bot.status_message = "Waiting: open bot positions must be profitable before scaling in"
@@ -757,12 +782,12 @@ def account(authorization: str | None = Header(default=None)):
     floating = Decimal("0")
     used_margin = Decimal("0")
     for position in positions:
-        exit_price = bid - SLIPPAGE if position.direction == "BUY" else ask + SLIPPAGE
-        if position.direction == "BUY":
-            floating += (exit_price - position.entry_price) * position.volume * CONTRACT_SIZE
-        else:
-            floating += (position.entry_price - exit_price) * position.volume * CONTRACT_SIZE
-        floating -= position.commission
+        floating += position_mark_to_market(
+            position,
+            bid,
+            ask,
+            apply_bot_multiplier=True,
+        )
         used_margin += position.volume * CONTRACT_SIZE * mid_price * MARGIN_RATE
     equity = acct.balance + floating
     free_margin = equity - used_margin
@@ -883,10 +908,12 @@ def positions(authorization: str | None = Header(default=None)):
     ask = Decimal(current["ask"])
     result = []
     for position in rows:
-        mark = bid - SLIPPAGE if position.direction == "BUY" else ask + SLIPPAGE
-        floating = ((mark - position.entry_price) if position.direction == "BUY" else (position.entry_price - mark))
-        floating *= position.volume * CONTRACT_SIZE
-        floating -= position.commission
+        floating = position_mark_to_market(
+            position,
+            bid,
+            ask,
+            apply_bot_multiplier=True,
+        )
         result.append({
             "id": position.id,
             "symbol": position.symbol,
@@ -897,6 +924,7 @@ def positions(authorization: str | None = Header(default=None)):
             "stopLoss": str(position.stop_loss) if position.stop_loss is not None else None,
             "takeProfit": str(position.take_profit) if position.take_profit is not None else None,
             "commission": str(position.commission),
+            "executionSource": position.execution_source,
             "floatingPnl": str(floating),
             "openedAt": position.opened_at.isoformat(),
         })
