@@ -87,6 +87,7 @@ type Position = {
 };
 const CONTRACT_SIZE = 100;
 const QUOTE_SLIPPAGE = 0.1;
+const MARGIN_RATE = 0.01;
 const BOT_PROFIT_MULTIPLIER = 5;
 const BOT_LOSS_MULTIPLIER = 0.5;
 type Trade = {
@@ -153,6 +154,13 @@ function money(value: string | undefined) {
   return Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function formatMtPrice(value: string | number, digits = 2) {
+  return Number(value).toLocaleString("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).replace(/,/g, " ");
+}
+
 const PAIR_FLAGS: Record<string, [string, string]> = {
   EURUSD: ["🇪🇺", "🇺🇸"],
   GBPUSD: ["🇬🇧", "🇺🇸"],
@@ -195,6 +203,11 @@ function ForexPrice({ value, digits, tone }: { value: string; digits: number; to
       {parts.tip ? <span className="mb-[7px] ml-[1px] text-[11px] leading-none">{parts.tip}</span> : null}
     </span>
   );
+}
+
+function quoteTickTone(previous: number | undefined, next: number): "up" | "down" | "flat" {
+  if (!Number.isFinite(previous as number) || previous === next) return "flat";
+  return next > (previous as number) ? "up" : "down";
 }
 
 function QuoteSparkline({ history, tone }: { history: string[]; tone: "up" | "down" | "flat" }) {
@@ -614,7 +627,28 @@ function MarketChart({
     chartRef.current?.applyOptions({ crosshair: { mode: crosshairEnabled ? 0 : 2 } });
   }, [crosshairEnabled]);
 
-  return <div ref={element} className="h-[calc(100dvh_-_230px)] min-h-[300px] max-h-[1000px] w-full bg-white" />;
+  const [candleRemain, setCandleRemain] = useState("00:00");
+  useEffect(() => {
+    const tick = () => {
+      const interval = timeframeSeconds[timeframe];
+      const remain = interval - (Math.floor(Date.now() / 1000) % interval);
+      const minutes = Math.floor(remain / 60);
+      const seconds = remain % 60;
+      setCandleRemain(`${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`);
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [timeframe]);
+
+  return (
+    <div className="relative h-[calc(100dvh_-_230px)] min-h-[300px] max-h-[1000px] w-full bg-white">
+      <div ref={element} className="h-full w-full" />
+      <div className="pointer-events-none absolute bottom-3 right-[76px] rounded bg-[#1f8f4e] px-1.5 py-[1px] text-[11px] font-semibold tabular-nums text-white shadow-sm">
+        {candleRemain}
+      </div>
+    </div>
+  );
 }
 
 export default function Home() {
@@ -663,6 +697,8 @@ export default function Home() {
   const [error, setError] = useState("");
   const [quoteDirection, setQuoteDirection] = useState<"up" | "down" | "flat">("flat");
   const previousMid = useRef(Number(quote.mid));
+  const previousQuoteMids = useRef<Record<string, number>>({});
+  const [quoteTickTones, setQuoteTickTones] = useState<Record<string, "up" | "down" | "flat">>({});
   const quoteSocketRef = useRef<WebSocket | null>(null);
   const refreshFailureLogged = useRef(false);
 
@@ -676,6 +712,13 @@ export default function Home() {
     previousMid.current = nextMid;
     setQuote(nextQuote);
     if (Array.isArray(nextQuote.quotes) && nextQuote.quotes.length > 0) {
+      const tones: Record<string, "up" | "down" | "flat"> = {};
+      for (const item of nextQuote.quotes) {
+        const mid = Number(item.mid);
+        tones[item.symbol] = quoteTickTone(previousQuoteMids.current[item.symbol], mid);
+        previousQuoteMids.current[item.symbol] = mid;
+      }
+      setQuoteTickTones(tones);
       setWatchQuotes(nextQuote.quotes);
     }
   }, []);
@@ -1005,6 +1048,13 @@ export default function Home() {
     };
   });
   const floating = livePositions.reduce((sum, position) => sum + Number(position.floatingPnl), 0);
+  const liveUsedMargin = livePositions.reduce(
+    (sum, position) => sum + Number(position.volume) * CONTRACT_SIZE * Number(quote.mid) * MARGIN_RATE,
+    0,
+  );
+  const liveEquity = Number(account.balance) + floating;
+  const liveFreeMargin = liveEquity - liveUsedMargin;
+  const liveMarginLevel = liveUsedMargin > 0 ? (liveEquity / liveUsedMargin) * 100 : null;
   const chartWatch = watchQuotes.find((item) => item.symbol === chartSymbol);
   const chartQuote: Quote = chartSymbol === "XAUUSD" || !chartWatch
     ? quote
@@ -1114,7 +1164,7 @@ export default function Home() {
           {tab !== "Charts" && <div className={`min-w-0 ${tab === "Trade" ? "leading-[1.15]" : "leading-tight"}`}>
             <p className={`${tab === "Trade" ? "text-[18px] font-bold tracking-[-0.01em] text-[#111]" : "text-[17px]"}`}>{title}</p>
             {tab === "Trade" && !showBalanceMenu && (
-              <p className="text-[14px] font-medium text-[#6394d9]">{money(String(floating))} USD</p>
+              <p className="text-[14px] font-medium tabular-nums text-[#6394d9]">{money(String(floating))} USD</p>
             )}
             {tab === "History" && <p className="text-[15px] text-[#777777]">All symbols</p>}
           </div>}
@@ -1253,15 +1303,15 @@ export default function Home() {
             {(showBalanceMenu
               ? [
                   ["Balance:", money(account.balance)],
-                  ["Equity:", money(String(Number(account.balance) + floating))],
-                  ["Free margin:", money(account.freeMargin)],
+                  ["Equity:", money(String(liveEquity))],
+                  ["Free margin:", money(String(liveFreeMargin))],
                 ]
               : [
                   ["Balance:", money(account.balance)],
-                  ["Equity:", money(String(Number(account.balance) + floating))],
-                  ["Margin:", money(account.usedMargin)],
-                  ["Free margin:", money(account.freeMargin)],
-                  ["Margin Level (%):", account.marginLevel == null ? "—" : money(account.marginLevel)],
+                  ["Equity:", money(String(liveEquity))],
+                  ["Margin:", money(String(liveUsedMargin))],
+                  ["Free margin:", money(String(liveFreeMargin))],
+                  ["Margin Level (%):", liveMarginLevel == null ? "—" : money(String(liveMarginLevel))],
                 ]
             ).map(([label, value]) => (
               <TradeMetricRow key={label} label={label} value={value} />
@@ -1275,17 +1325,17 @@ export default function Home() {
                 <Ellipsis size={23} />
               </div>
               {livePositions.map((position) => (
-                <article key={position.id} className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2 transition-[background-color] duration-300">
+                <article key={position.id} className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2">
                   <div className="min-w-0">
                     <p className="text-[16px] font-bold leading-6">
                       {position.symbol}, <span className={position.direction === "BUY" ? "text-[#6498e4]" : "text-[#d7747b]"}>{position.direction.toLowerCase()} {position.volume}</span>
                     </p>
                     <p className="text-[15px] font-semibold leading-5 text-[#777777] tabular-nums">
-                      {Number(position.entryPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })} ↗ {Number(position.currentPrice).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                      {formatMtPrice(position.entryPrice)} <span className="text-[#9a9a9a]">↗</span> {formatMtPrice(position.currentPrice)}
                     </p>
                   </div>
                   <div className="ml-3 flex shrink-0 flex-col items-end gap-1">
-                    <strong className={`text-[18px] tabular-nums transition-colors duration-200 ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
+                    <strong className={`text-[18px] tabular-nums ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
                     <button onClick={() => void closePosition(position.id)} className="text-[11px] text-slate-500">Close</button>
                   </div>
                 </article>
@@ -1357,7 +1407,8 @@ export default function Home() {
             history: [quote.mid],
             timestamp: new Date().toISOString(),
           }]).map((item) => {
-            const tone: "up" | "down" | "flat" = Number(item.changePercent) > 0 ? "up" : Number(item.changePercent) < 0 ? "down" : "flat";
+            const dayTone: "up" | "down" | "flat" = Number(item.changePercent) > 0 ? "up" : Number(item.changePercent) < 0 ? "down" : "flat";
+            const tickTone = quoteTickTones[item.symbol] || dayTone;
             const change = Number(item.changePercent);
             return (
               <button
@@ -1367,7 +1418,7 @@ export default function Home() {
               >
                 <PairIcon symbol={item.symbol} />
                 <div className="min-w-0 flex-1">
-                  <p className={`text-[12px] font-semibold leading-none ${tone === "up" ? "text-[#3b82d6]" : tone === "down" ? "text-[#e05b61]" : "text-[#888]"}`}>
+                  <p className={`text-[12px] font-semibold leading-none ${dayTone === "up" ? "text-[#3b82d6]" : dayTone === "down" ? "text-[#e05b61]" : "text-[#888]"}`}>
                     {change > 0 ? "+" : ""}{change.toFixed(2)}%
                   </p>
                   <p className="mt-1 text-[17px] font-bold leading-none text-[#111]">{item.symbol}</p>
@@ -1377,11 +1428,11 @@ export default function Home() {
                     <span>{item.spreadPoints}</span>
                   </p>
                 </div>
-                <QuoteSparkline history={item.history} tone={tone} />
+                <QuoteSparkline history={item.history} tone={dayTone} />
                 <div className="shrink-0 text-right">
                   <div className="flex items-end justify-end gap-3">
-                    <ForexPrice value={item.bid} digits={item.digits} tone={tone} />
-                    <ForexPrice value={item.ask} digits={item.digits} tone={tone} />
+                    <ForexPrice value={item.bid} digits={item.digits} tone={tickTone} />
+                    <ForexPrice value={item.ask} digits={item.digits} tone={tickTone} />
                   </div>
                   <div className="mt-1 flex justify-end gap-4 text-[11px] text-[#8f8f8f]">
                     <span>L: {Number(item.dayLow).toFixed(Math.min(item.digits, 5))}</span>

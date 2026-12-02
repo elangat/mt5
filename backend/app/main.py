@@ -57,9 +57,11 @@ if BOT_MIN_HOLD_SECONDS < 1 or BOT_MAX_HOLD_SECONDS < BOT_MIN_HOLD_SECONDS:
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.08"))
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
 BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.35"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
+quote_subscribers: list[asyncio.Queue] = []
+latest_quote_payload: dict | None = None
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -93,7 +95,7 @@ MARKET_SPECS: dict[str, dict] = {
     "NZDUSD": {"mid": Decimal("0.59864"), "spread": Decimal("0.00014"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00005")},
     "EURJPY": {"mid": Decimal("162.417"), "spread": Decimal("0.012"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.015")},
     "GBPJPY": {"mid": Decimal("209.395"), "spread": Decimal("0.016"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.018")},
-    "XAUUSD": {"mid": mid_price, "spread": Decimal("0.35"), "digits": 2, "pip": Decimal("0.01"), "tick": Decimal("0.08")},
+    "XAUUSD": {"mid": mid_price, "spread": Decimal("0.16"), "digits": 2, "pip": Decimal("0.01"), "tick": Decimal("0.01")},
 }
 market_books: dict[str, dict] = {
     symbol: {
@@ -299,21 +301,22 @@ def tick_market_books() -> None:
         book = market_books[symbol]
         pip = spec["pip"]
         digits = int(spec["digits"])
-        # Mostly small 1-pip steps; occasional 2-3 pip bursts; sometimes flat.
+        # Dense 1-pip stream with rare bursts — closer to live MT5 gold/FX feel.
         roll = random.random()
-        if roll < 0.18:
+        if roll < 0.08:
             steps = 0
-        elif roll < 0.78:
+        elif roll < 0.82:
             steps = 1
-        elif roll < 0.94:
+        elif roll < 0.95:
             steps = 2
         else:
             steps = 3
-        if random.random() < 0.12:
+        # Persist direction most of the time so prices drift smoothly instead of flicker.
+        if random.random() < 0.045:
             book["direction"] *= -1
         delta = pip * steps * book["direction"]
         # Mild pull toward the session open so books don't runaway.
-        pull = (spec["mid"] - book["mid"]) * Decimal("0.004")
+        pull = (spec["mid"] - book["mid"]) * Decimal("0.0025")
         next_mid = _quantize_price(
             max(spec["mid"] * Decimal("0.5"), book["mid"] + delta + pull),
             digits,
@@ -325,6 +328,31 @@ def tick_market_books() -> None:
         if symbol == "XAUUSD":
             mid_price = next_mid
             recent_prices.append(next_mid)
+
+
+def build_quote_payload() -> dict:
+    payload = quote()
+    payload["quotes"] = all_quotes()
+    return payload
+
+
+async def publish_quote_payload(payload: dict) -> None:
+    global latest_quote_payload
+    latest_quote_payload = payload
+    stale: list[asyncio.Queue] = []
+    for queue in quote_subscribers:
+        if queue.full():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            stale.append(queue)
+    for queue in stale:
+        if queue in quote_subscribers:
+            quote_subscribers.remove(queue)
 
 
 def money_value(value: Decimal) -> Decimal:
@@ -1319,20 +1347,26 @@ def admin_edit_history(
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+    quote_subscribers.append(queue)
     try:
+        snapshot = latest_quote_payload or build_quote_payload()
+        await websocket.send_json(snapshot)
         while True:
-            payload = quote()
-            payload["quotes"] = all_quotes()
+            payload = await queue.get()
             await websocket.send_json(payload)
-            await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
     except WebSocketDisconnect:
         return
+    finally:
+        if queue in quote_subscribers:
+            quote_subscribers.remove(queue)
 
 
 async def demo_feed() -> None:
     while True:
         tick_market_books()
         await asyncio.to_thread(process_pending_orders)
+        await publish_quote_payload(build_quote_payload())
         await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
 
 
