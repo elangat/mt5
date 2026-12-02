@@ -28,6 +28,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Waypoints,
+  X,
 } from "lucide-react";
 
 type Quote = { bid: string; ask: string; mid: string; spread: string; mode: string };
@@ -208,11 +209,43 @@ function MessagesTabIcon() {
 
 function TradeTabIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m5 18 5.5-6.5 3.2 3.2L20 7" />
-      <circle cx="5" cy="18" r="3" fill="currentColor" stroke="none" />
-      <circle cx="10.5" cy="11.5" r="2.6" fill="currentColor" stroke="none" />
-      <circle cx="20" cy="7" r="4" fill="currentColor" stroke="none" />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m4 17 6-7 4 4 6-8" />
+      <circle cx="4" cy="17" r="2.4" fill="currentColor" stroke="none" />
+      <circle cx="10" cy="10" r="2.4" fill="currentColor" stroke="none" />
+      <circle cx="20" cy="6" r="2.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function WalletIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[25px] w-[25px]" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 8.5h15a1.8 1.8 0 0 1 1.8 1.8v8.2a1.8 1.8 0 0 1-1.8 1.8h-15A1.8 1.8 0 0 1 2.7 18.5v-8.2a1.8 1.8 0 0 1 1.8-1.8Z" />
+      <path d="M6.2 8.5V7.2A2.4 2.4 0 0 1 8.6 4.8h6.8A2.4 2.4 0 0 1 17.8 7.2v1.3" />
+      <rect x="14.2" y="12.6" width="4.4" height="2.8" rx="0.8" />
+    </svg>
+  );
+}
+
+function DepositIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[22px] w-[22px]" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 3v11" />
+      <path d="m8 10 4 4 4-4" />
+      <path d="M5 18h14" />
+      <path d="M7 21h10" />
+    </svg>
+  );
+}
+
+function WithdrawalIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[22px] w-[22px]" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 15V4" />
+      <path d="m8 8 4-4 4 4" />
+      <path d="M5 18h14" />
+      <path d="M7 21h10" />
     </svg>
   );
 }
@@ -436,6 +469,11 @@ export default function Home() {
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
   const [volume, setVolume] = useState("0.10");
   const [showOrder, setShowOrder] = useState(false);
+  const [showBalanceMenu, setShowBalanceMenu] = useState(false);
+  const [balanceAction, setBalanceAction] = useState<"menu" | "deposit" | "withdrawal">("menu");
+  const [balanceAmount, setBalanceAmount] = useState("100.00");
+  const [balanceBusy, setBalanceBusy] = useState(false);
+  const [balanceError, setBalanceError] = useState("");
   const [showPendingOrder, setShowPendingOrder] = useState(false);
   const [pendingDirection, setPendingDirection] = useState<"BUY" | "SELL">("BUY");
   const [pendingLimitPrice, setPendingLimitPrice] = useState("3572.50");
@@ -638,6 +676,63 @@ export default function Home() {
     }
   }
 
+  function openBalanceMenu() {
+    setBalanceAction("menu");
+    setBalanceAmount("100.00");
+    setBalanceError("");
+    setShowBalanceMenu(true);
+  }
+
+  function closeBalanceMenu() {
+    setShowBalanceMenu(false);
+    setBalanceAction("menu");
+    setBalanceError("");
+    setBalanceBusy(false);
+  }
+
+  async function submitBalanceTransfer() {
+    const amount = Number(balanceAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setBalanceError("Enter a valid amount.");
+      return;
+    }
+    if (balanceAction === "withdrawal") {
+      if (amount > Number(account.freeMargin || account.balance)) {
+        setBalanceError("Amount exceeds free margin.");
+        return;
+      }
+      setBalanceError("Withdrawals are unavailable on this demo account.");
+      return;
+    }
+    if (!token) {
+      setBalanceError("The demo account is not ready. Please try again shortly.");
+      return;
+    }
+    setBalanceBusy(true);
+    setBalanceError("");
+    try {
+      const response = await authenticatedFetch("/api/wallet/topup", {
+        method: "POST",
+        body: JSON.stringify({
+          amount,
+          idempotency_key: `deposit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        }),
+      });
+      if (response.status === 401) {
+        invalidateSession(token);
+        setBalanceError("Demo session expired. Reconnecting; please try again shortly.");
+        return;
+      }
+      if (!response.ok) throw new Error(`Deposit was rejected (${response.status}).`);
+      await refresh();
+      closeBalanceMenu();
+    } catch (reason) {
+      setBalanceError(reason instanceof Error ? reason.message : "Unable to complete the deposit.");
+    } finally {
+      setBalanceBusy(false);
+    }
+  }
+
   async function loadPendingOrders() {
     const response = await authenticatedFetch("/api/pending-orders");
     if (!response.ok) throw new Error("Pending orders could not be loaded.");
@@ -797,7 +892,7 @@ export default function Home() {
         <div className={`flex min-w-0 items-center ${tab === "Charts" ? "" : "gap-4"}`}>
           <button aria-label="Open menu" className="text-[#333333]"><Menu size={25} /></button>
           {tab !== "Charts" && <div className="leading-tight">
-            <p className="text-[17px]">{title}</p>
+            <p className={`text-[17px] ${tab === "Trade" ? "font-semibold" : ""}`}>{title}</p>
             {tab === "Trade" && <p className="text-[15px] text-[#6394d9]">{money(String(floating))} USD</p>}
             {tab === "History" && <p className="text-[15px] text-[#777777]">All symbols</p>}
           </div>}
@@ -861,6 +956,11 @@ export default function Home() {
             </>
           ) : (
             <>
+              {tab === "Trade" && (
+                <button aria-label="Wallet" onClick={openBalanceMenu} className="text-[#454545] transition-opacity active:opacity-60">
+                  <WalletIcon />
+                </button>
+              )}
               <button aria-label="Sort" className="text-[#454545]"><ArrowDownUp size={23} /></button>
               <button aria-label="New order" onClick={() => { setTab("Trade"); setShowOrder(true); }} className="text-[#454545]"><PlusSquare size={25} /></button>
             </>
@@ -1207,6 +1307,93 @@ export default function Home() {
         </div>
       )}
 
+      {showBalanceMenu && (
+        <div
+          className="fixed inset-0 z-30 flex items-end justify-center bg-black/45 transition-opacity duration-300"
+          onClick={closeBalanceMenu}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Balance"
+            className="w-full max-w-md rounded-t-[18px] bg-white text-[#111] shadow-[0_-8px_28px_rgba(0,0,0,0.12)]"
+            style={{ animation: "slideUp 220ms ease-out" }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex flex-col items-center pt-2">
+              <span aria-hidden="true" className="mb-1 h-1 w-10 rounded-full bg-[#d0d0d0]" />
+            </div>
+            <div className="flex h-14 items-center justify-between border-b border-[#e8e8e8] px-5">
+              <h2 className="text-[20px] font-semibold tracking-tight">
+                {balanceAction === "menu" ? "Balance" : balanceAction === "deposit" ? "Deposit" : "Withdrawal"}
+              </h2>
+              <button
+                aria-label="Close balance menu"
+                onClick={closeBalanceMenu}
+                className="grid h-9 w-9 place-items-center rounded-full text-[#555] transition-colors active:bg-[#f2f2f2]"
+              >
+                <X size={22} strokeWidth={2.1} />
+              </button>
+            </div>
+
+            {balanceAction === "menu" ? (
+              <ul className="pb-[max(12px,env(safe-area-inset-bottom))] pt-1">
+                <li>
+                  <button
+                    onClick={() => { setBalanceAction("deposit"); setBalanceError(""); setBalanceAmount("100.00"); }}
+                    className="flex h-[58px] w-full items-center gap-4 px-5 text-left text-[17px] transition-colors active:bg-[#f7f7f7]"
+                  >
+                    <span className="text-[#333]"><DepositIcon /></span>
+                    Deposit
+                  </button>
+                </li>
+                <li>
+                  <button
+                    onClick={() => { setBalanceAction("withdrawal"); setBalanceError(""); setBalanceAmount("100.00"); }}
+                    className="flex h-[58px] w-full items-center gap-4 px-5 text-left text-[17px] transition-colors active:bg-[#f7f7f7]"
+                  >
+                    <span className="text-[#333]"><WithdrawalIcon /></span>
+                    Withdrawal
+                  </button>
+                </li>
+              </ul>
+            ) : (
+              <div className="px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-4">
+                <p className="mb-3 text-sm text-[#777]">
+                  {balanceAction === "deposit" ? "Add funds to this demo balance." : "Request a withdrawal from free margin."}
+                </p>
+                <label htmlFor="balance-amount" className="mb-2 block text-sm text-[#666]">Amount</label>
+                <input
+                  id="balance-amount"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={balanceAmount}
+                  onChange={(event) => setBalanceAmount(event.target.value)}
+                  className="mb-3 h-12 w-full rounded-xl border border-[#d7d7d7] bg-white px-3 text-[17px] tabular-nums outline-none transition focus:border-[#397fc8]"
+                />
+                {balanceError && <p role="alert" className="mb-3 text-sm text-[#c04545]">{balanceError}</p>}
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    onClick={() => { setBalanceAction("menu"); setBalanceError(""); }}
+                    className="h-12 rounded-xl border border-[#ddd] text-[15px] font-semibold text-[#444] transition active:bg-[#f5f5f5]"
+                  >
+                    Back
+                  </button>
+                  <button
+                    disabled={balanceBusy}
+                    onClick={() => void submitBalanceTransfer()}
+                    className="h-12 rounded-xl bg-[#397fc8] text-[15px] font-semibold text-white transition active:opacity-90 disabled:opacity-60"
+                  >
+                    {balanceBusy ? "Working…" : balanceAction === "deposit" ? "Deposit" : "Withdraw"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
       {showOrder && (
         <div className="fixed inset-0 z-20 flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setShowOrder(false)}>
           <section className="w-full max-w-md rounded-t-2xl border border-[#ddd] bg-white p-5 text-[#111] sm:rounded-xl" onClick={(event) => event.stopPropagation()}>
@@ -1228,11 +1415,19 @@ export default function Home() {
 
       <nav className="fixed bottom-0 left-0 right-0 z-10 grid h-[76px] grid-cols-5 border-t border-[#dedede] bg-white pb-1">
         {tabs.map(({ name, icon: Icon }) => (
-          <button key={name} onClick={() => setTab(name)} className={`flex flex-col items-center justify-center gap-1 text-[13px] font-semibold ${tab === name ? "text-[#397fc8]" : "text-[#363636]"}`}>
-            <span className={`relative grid h-9 min-w-[66px] place-items-center rounded-full ${tab === name ? "bg-[#eef6ff]" : ""}`}>
+          <button
+            key={name}
+            onClick={() => setTab(name)}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[13px] font-semibold ${tab === name ? "text-[#397fc8]" : "text-[#363636]"}`}
+          >
+            <span className={`relative grid h-9 min-w-[66px] place-items-center rounded-full ${tab === name && name !== "Trade" ? "bg-[#eef6ff]" : ""}`}>
               {name === "Messages" ? <MessagesTabIcon /> : name === "Trade" ? <TradeTabIcon /> : <Icon size={22} strokeWidth={2.2} />}
             </span>
-            {name}
+            {name === "Trade" ? (
+              <span className={`mt-0.5 rounded-full px-2.5 py-[2px] text-[12px] font-semibold tabular-nums leading-none ${tab === "Trade" ? "bg-[#e8e8ea] text-[#2f2f2f]" : "bg-[#ececee] text-[#3a3a3a]"}`}>
+                {money(account.balance)}
+              </span>
+            ) : name}
           </button>
         ))}
       </nav>
