@@ -3,6 +3,7 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool, StaticPool
 
 from app.models import Base
 
@@ -14,10 +15,20 @@ def create_database_engine(database_url: str) -> Engine:
         database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
     is_sqlite = database_url.startswith("sqlite:")
+    if is_sqlite:
+        # In-memory/shared SQLite for tests uses StaticPool; file DB uses defaults.
+        connect_args = {"check_same_thread": False}
+        if database_url in {"sqlite://", "sqlite:///:memory:"} or ":memory:" in database_url:
+            return create_engine(database_url, connect_args=connect_args, poolclass=StaticPool)
+        return create_engine(database_url, connect_args=connect_args)
+
+    # Supabase session/transaction poolers already multiplex clients. SQLAlchemy's
+    # default QueuePool (5 + 10 overflow) saturates a 15-slot session pool and
+    # blocks deploys/restarts. NullPool opens a connection only while in use.
     return create_engine(
         database_url,
-        connect_args={"check_same_thread": False} if is_sqlite else {},
-        pool_pre_ping=not is_sqlite,
+        poolclass=NullPool,
+        pool_pre_ping=True,
     )
 
 

@@ -57,6 +57,7 @@ if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.08"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.35"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 CORS_ORIGINS = [
     origin.strip()
@@ -662,8 +663,20 @@ def process_bot_cycle() -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
-    init_db()
-    ensure_bot_instances()
+    # Retries cover brief Supabase pool saturation during Render rolling restarts.
+    last_error: Exception | None = None
+    for attempt in range(1, 9):
+        try:
+            init_db()
+            ensure_bot_instances()
+            last_error = None
+            break
+        except Exception as error:  # noqa: BLE001 - startup must keep retrying pool exhaustion
+            last_error = error
+            logger.warning("Database startup attempt %s/8 failed: %s", attempt, error)
+            await asyncio.sleep(min(2 * attempt, 10))
+    if last_error is not None:
+        raise last_error
     app.state.background_tasks = [
         asyncio.create_task(demo_feed()),
         asyncio.create_task(bot_worker()),
@@ -1298,4 +1311,5 @@ async def demo_feed() -> None:
 async def bot_worker() -> None:
     while True:
         await asyncio.to_thread(process_bot_cycle)
-        await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
+        # Slower than market ticks so we don't pin Supabase session slots.
+        await asyncio.sleep(BOT_TICK_INTERVAL_SECONDS)

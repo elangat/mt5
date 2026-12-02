@@ -25,6 +25,8 @@ services:
         value: "8"
       - key: DEMO_TICK_INTERVAL_SECONDS
         value: "0.08"
+      - key: BOT_TICK_INTERVAL_SECONDS
+        value: "0.35"
       - key: BOT_SCALE_PRICE_STEP
         value: "0.03"
   - type: web
