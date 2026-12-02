@@ -24,7 +24,7 @@ services:
       - key: BOT_MAX_HOLD_SECONDS
         value: "8"
       - key: DEMO_TICK_INTERVAL_SECONDS
-        value: "0.12"
+        value: "0.08"
       - key: BOT_SCALE_PRICE_STEP
         value: "0.03"
   - type: web

@@ -983,36 +983,13 @@ export default function Home() {
   }
 
   const title = tab === "Trade" ? "Trade" : tab;
-  const [smoothMarks, setSmoothMarks] = useState<Record<number, { price: number; pnl: number }>>({});
-  useEffect(() => {
-    let frame = 0;
-    const animate = () => {
-      setSmoothMarks((previous) => {
-        const next: Record<number, { price: number; pnl: number }> = {};
-        for (const position of positions) {
-          const live = livePositionMark(position, quote);
-          const targetPrice = Number(live.currentPrice);
-          const targetPnl = Number(live.floatingPnl);
-          const current = previous[position.id] ?? { price: targetPrice, pnl: targetPnl };
-          next[position.id] = {
-            price: current.price + (targetPrice - current.price) * 0.28,
-            pnl: current.pnl + (targetPnl - current.pnl) * 0.28,
-          };
-        }
-        return next;
-      });
-      frame = window.requestAnimationFrame(animate);
-    };
-    frame = window.requestAnimationFrame(animate);
-    return () => window.cancelAnimationFrame(frame);
-  }, [positions, quote]);
+  // Mark positions from the live quote tick immediately (normal trading terminal behavior).
   const livePositions = positions.map((position) => {
     const live = livePositionMark(position, quote);
-    const smooth = smoothMarks[position.id];
     return {
       ...position,
-      currentPrice: (smooth?.price ?? Number(live.currentPrice)).toFixed(2),
-      floatingPnl: (smooth?.pnl ?? Number(live.floatingPnl)).toFixed(2),
+      currentPrice: live.currentPrice,
+      floatingPnl: live.floatingPnl,
     };
   });
   const floating = livePositions.reduce((sum, position) => sum + Number(position.floatingPnl), 0);

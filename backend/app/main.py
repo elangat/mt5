@@ -56,7 +56,7 @@ if BOT_MIN_HOLD_SECONDS < 1 or BOT_MAX_HOLD_SECONDS < BOT_MIN_HOLD_SECONDS:
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.12"))
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.08"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 CORS_ORIGINS = [
     origin.strip()
@@ -99,7 +99,7 @@ market_books: dict[str, dict] = {
         "day_open": spec["mid"],
         "day_high": spec["mid"],
         "day_low": spec["mid"],
-        "drift": Decimal("0"),
+        "direction": 1,
         "history": deque([spec["mid"]] * 24, maxlen=48),
     }
     for symbol, spec in MARKET_SPECS.items()
@@ -291,13 +291,31 @@ def all_quotes() -> list[dict]:
 
 
 def tick_market_books() -> None:
+    """Advance each book in discrete pip/point steps like a normal trading terminal."""
     global mid_price
     for symbol, spec in MARKET_SPECS.items():
         book = market_books[symbol]
-        tick = spec["tick"]
-        book["drift"] = (book["drift"] * Decimal("0.84")) + Decimal(str(random.uniform(-float(tick), float(tick))))
-        noise = Decimal(str(random.uniform(-float(tick) * 0.7, float(tick) * 0.7)))
-        next_mid = max(spec["mid"] * Decimal("0.5"), book["mid"] + book["drift"] + noise)
+        pip = spec["pip"]
+        digits = int(spec["digits"])
+        # Mostly small 1-pip steps; occasional 2-3 pip bursts; sometimes flat.
+        roll = random.random()
+        if roll < 0.18:
+            steps = 0
+        elif roll < 0.78:
+            steps = 1
+        elif roll < 0.94:
+            steps = 2
+        else:
+            steps = 3
+        if random.random() < 0.12:
+            book["direction"] *= -1
+        delta = pip * steps * book["direction"]
+        # Mild pull toward the session open so books don't runaway.
+        pull = (spec["mid"] - book["mid"]) * Decimal("0.004")
+        next_mid = _quantize_price(
+            max(spec["mid"] * Decimal("0.5"), book["mid"] + delta + pull),
+            digits,
+        )
         book["mid"] = next_mid
         book["day_high"] = max(book["day_high"], next_mid)
         book["day_low"] = min(book["day_low"], next_mid)
