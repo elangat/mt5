@@ -332,20 +332,57 @@ function CrosshairToolIcon() {
 }
 
 function MessagesTabIcon() {
+  // Reference nav: ~24px bubbles, badge ~1/3 of icon height, top-right.
   return (
-    <span aria-hidden="true" className="relative grid h-8 w-8 place-items-center">
-      <AssetIcon src="/icons/messages.png" size={30} />
+    <span aria-hidden="true" className="relative inline-grid h-6 w-6 place-items-center">
+      <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3.8 4.2h9.6a2.7 2.7 0 0 1 2.7 2.7v4.2a2.7 2.7 0 0 1-2.7 2.7H9.4L6.2 16.2v-2.4H3.8A2.7 2.7 0 0 1 1.1 11.1V6.9a2.7 2.7 0 0 1 2.7-2.7Z" />
+        <path d="M10.2 9.4h8.9a2.5 2.5 0 0 1 2.5 2.5v3.8a2.5 2.5 0 0 1-2.5 2.5h-2.3v2.1l-2.9-2.1h-3.7a2.5 2.5 0 0 1-2.5-2.5v-1.4" />
+      </svg>
+      <span className="absolute -right-[3px] -top-[3px] grid h-[14px] min-w-[14px] place-items-center rounded-full bg-[#e53945] px-[3px] text-[9px] font-bold leading-none text-white">2</span>
     </span>
   );
 }
 
 function TradeTabIcon() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4.5 16.5 10 9.5 14.2 13.2 19.5 6.5" />
-      <circle cx="4.5" cy="16.5" r="2.35" fill="currentColor" stroke="none" />
-      <circle cx="10" cy="9.5" r="2.35" fill="currentColor" stroke="none" />
-      <circle cx="19.5" cy="6.5" r="2.35" fill="currentColor" stroke="none" />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.2 16.8 9.8 9.6 14.2 13.4 19.8 6.8" />
+      <circle cx="4.2" cy="16.8" r="2.15" fill="currentColor" stroke="none" />
+      <circle cx="9.8" cy="9.6" r="2.15" fill="currentColor" stroke="none" />
+      <circle cx="19.8" cy="6.8" r="2.15" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function QuotesTabIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8.2 4.5v15" />
+      <path d="m5.2 7.4 3-2.9 3 2.9" />
+      <path d="M15.8 19.5v-15" />
+      <path d="m12.8 16.6 3 2.9 3-2.9" />
+    </svg>
+  );
+}
+
+function ChartsTabIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M7 5.5v13" />
+      <rect x="4.6" y="8.2" width="4.8" height="7.2" rx="1.1" fill="currentColor" stroke="none" />
+      <path d="M17 4.2v15.6" />
+      <rect x="14.6" y="6.4" width="4.8" height="9.4" rx="1.1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function HistoryTabIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5.2 8.2A8 8 0 1 1 4.8 12" />
+      <path d="M5.2 4.6v3.7H8.8" />
+      <path d="M12 8.2v4.2l2.7 1.7" />
     </svg>
   );
 }
@@ -1081,7 +1118,7 @@ export default function Home() {
   const historyPositions = historyNewestFirst ? [...history] : [...history].reverse();
 
   return (
-    <main className="relative min-h-screen bg-white pb-[76px] text-[#111111]">
+    <main className="relative min-h-screen bg-white pb-[64px] text-[#111111]">
       <header className={`relative flex items-center px-4 sm:px-6 ${tab === "Charts" ? "h-[68px]" : tab === "Trade" ? "h-[60px] justify-between" : "h-[68px] justify-between"}`}>
         <div className={`flex min-w-0 items-center ${tab === "Charts" ? "" : tab === "Trade" ? "gap-3" : "gap-4"}`}>
           <button aria-label="Open menu" className="shrink-0 text-[#333333]"><Menu size={25} strokeWidth={2.25} /></button>
@@ -1684,31 +1721,43 @@ export default function Home() {
         </div>
       )}
 
-      <nav className="fixed bottom-0 left-0 right-0 z-10 grid h-[76px] grid-cols-5 border-t border-[#dedede] bg-white pb-1">
-        {tabs.map(({ name, icon: Icon }) => (
-          <button
-            key={name}
-            onClick={() => setTab(name)}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[13px] font-semibold ${tab === name ? "text-[#397fc8]" : "text-[#363636]"}`}
-          >
-            <span className={`relative grid h-9 min-w-[66px] place-items-center rounded-full ${tab === name && name !== "Trade" ? "bg-[#eef6ff]" : ""}`}>
-              {name === "Messages" ? <MessagesTabIcon /> : name === "Trade" ? <TradeTabIcon /> : <Icon size={22} strokeWidth={2.2} />}
-            </span>
-            {name === "Trade" ? (
-              <span className={`mt-0.5 rounded-full px-2.5 py-[2px] text-[12px] font-semibold tabular-nums leading-none ${
-                floating > 0
-                  ? "bg-[#e8f1fb] text-[#397fc8]"
-                  : floating < 0
-                    ? "bg-[#f8e9ea] text-[#d7747b]"
-                    : tab === "Trade"
-                      ? "bg-[#e8e8ea] text-[#2f2f2f]"
-                      : "bg-[#ececee] text-[#3a3a3a]"
-              }`}>
-                {compactProfit(floating)}
+      <nav className="fixed bottom-0 left-0 right-0 z-10 grid h-[64px] grid-cols-5 border-t border-[#dedede] bg-white pb-[env(safe-area-inset-bottom)] pt-1.5">
+        {tabs.map(({ name }) => {
+          const active = tab === name;
+          const icon = name === "Quotes"
+            ? <QuotesTabIcon />
+            : name === "Charts"
+              ? <ChartsTabIcon />
+              : name === "Trade"
+                ? <TradeTabIcon />
+                : name === "History"
+                  ? <HistoryTabIcon />
+                  : <MessagesTabIcon />;
+          return (
+            <button
+              key={name}
+              onClick={() => setTab(name)}
+              className={`flex flex-col items-center justify-start gap-[3px] ${active ? "text-[#1976d2]" : "text-[#4a4442]"}`}
+            >
+              <span className="relative grid h-6 w-6 place-items-center">
+                {icon}
               </span>
-            ) : name}
-          </button>
-        ))}
+              {name === "Trade" ? (
+                <span className={`rounded-full px-2 py-[2px] text-[11px] font-semibold tabular-nums leading-none ${
+                  floating > 0
+                    ? "bg-[#e8f1fb] text-[#1976d2]"
+                    : floating < 0
+                      ? "bg-[#f8e9ea] text-[#d7747b]"
+                      : "bg-[#ececee] text-[#3a3a3a]"
+                }`}>
+                  {compactProfit(floating)}
+                </span>
+              ) : (
+                <span className={`text-[11px] font-semibold leading-none ${active ? "text-[#1976d2]" : "text-[#4a4442]"}`}>{name}</span>
+              )}
+            </button>
+          );
+        })}
       </nav>
     </main>
   );
