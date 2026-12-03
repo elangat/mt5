@@ -68,7 +68,8 @@ BOT_LOGIC_VERSION = "live-pips-instant-v8.1-memory"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
+# ~8-12 gold ticks/sec — fast enough for live counters, paced like a real book.
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.1"))
 # Memory bot can tick faster — it no longer contends with Supabase on every cycle.
 BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.35"))
 PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.5"))
@@ -129,7 +130,7 @@ MARKET_SPECS: dict[str, dict] = {
     "NZDUSD": {"mid": Decimal("0.59864"), "spread": Decimal("0.00014"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00005")},
     "EURJPY": {"mid": Decimal("162.417"), "spread": Decimal("0.012"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.015")},
     "GBPJPY": {"mid": Decimal("209.395"), "spread": Decimal("0.016"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.018")},
-    # Tight gold spread so 0.50-lot counters move in ~0.50 steps like the live-pips video.
+    # Tight gold spread; 0.01-lot marks move about a cent per pip on the live counter.
     "XAUUSD": {"mid": mid_price, "spread": Decimal("0.02"), "digits": 2, "pip": Decimal("0.01"), "tick": Decimal("0.01")},
 }
 market_books: dict[str, dict] = {
@@ -398,18 +399,18 @@ def tick_market_books() -> None:
         book = market_books[symbol]
         pip = spec["pip"]
         digits = int(spec["digits"])
-        # Keep gold ticking almost every frame so position counters visibly move.
+        # Gold almost always prints at least one pip so 0.01-lot PnL decimals keep rolling.
         roll = random.random()
         if symbol == "XAUUSD":
-            if roll < 0.02:
+            if roll < 0.04:
                 steps = 0
-            elif roll < 0.78:
+            elif roll < 0.72:
                 steps = 1
-            elif roll < 0.94:
+            elif roll < 0.92:
                 steps = 2
             else:
                 steps = 3
-            flip_chance = 0.07
+            flip_chance = 0.055
         else:
             if roll < 0.08:
                 steps = 0

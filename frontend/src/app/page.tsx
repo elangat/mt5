@@ -100,7 +100,6 @@ type Position = {
 const CONTRACT_SIZE = 100;
 const MARGIN_RATE = 0.01;
 const BOT_PROFIT_MULTIPLIER = 12;
-const BOT_LOSS_MULTIPLIER = 0.2;
 const BROKER = {
   name: "nextgen",
   company: "Exness (KE) Limited",
@@ -277,7 +276,8 @@ function compactProfit(value: number) {
 
 function adjustBotDisplayedPnl(netPnl: number) {
   if (netPnl > 0) return netPnl * BOT_PROFIT_MULTIPLIER;
-  if (netPnl < 0) return netPnl * BOT_LOSS_MULTIPLIER;
+  // Keep adverse ticks at full pip value so 0.01-lot counters still change cents live.
+  if (netPnl < 0) return netPnl;
   return 0;
 }
 
@@ -303,26 +303,60 @@ function livePositionMark(position: Position, quote: Quote) {
 }
 
 function LivePnlValue({ value, className = "" }: { value: string; className?: string }) {
-  const numeric = Number(value);
-  const previous = useRef(numeric);
+  const target = Number(value);
+  const displayRef = useRef(Number.isFinite(target) ? target : 0);
+  const targetRef = useRef(displayRef.current);
+  const [display, setDisplay] = useState(displayRef.current);
   const [pulse, setPulse] = useState<"up" | "down" | null>(null);
+  const pulseTimer = useRef(0);
 
   useEffect(() => {
-    if (!Number.isFinite(numeric) || numeric === previous.current) return;
-    setPulse(numeric > previous.current ? "up" : "down");
-    previous.current = numeric;
-    const timer = window.setTimeout(() => setPulse(null), 140);
-    return () => window.clearTimeout(timer);
-  }, [numeric]);
+    if (!Number.isFinite(target)) return;
+    if (target !== targetRef.current) {
+      setPulse(target > targetRef.current ? "up" : "down");
+      window.clearTimeout(pulseTimer.current);
+      pulseTimer.current = window.setTimeout(() => setPulse(null), 120);
+      targetRef.current = target;
+    }
+  }, [target]);
 
-  const tone = numeric >= 0 ? "text-[#6498e4]" : "text-[#d7747b]";
+  useEffect(() => {
+    let frame = 0;
+    let alive = true;
+    const animate = () => {
+      if (!alive) return;
+      const current = displayRef.current;
+      const goal = targetRef.current;
+      const delta = goal - current;
+      if (Math.abs(delta) < 0.004) {
+        if (current !== goal) {
+          displayRef.current = goal;
+          setDisplay(goal);
+        }
+      } else {
+        // Ease toward each quote over ~200ms so cents roll instead of jumping.
+        const next = current + delta * 0.22;
+        displayRef.current = next;
+        setDisplay(next);
+      }
+      frame = window.requestAnimationFrame(animate);
+    };
+    frame = window.requestAnimationFrame(animate);
+    return () => {
+      alive = false;
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(pulseTimer.current);
+    };
+  }, []);
+
+  const tone = display >= 0 ? "text-[#6498e4]" : "text-[#d7747b]";
   return (
     <strong
       className={`inline-block origin-right tabular-nums transition-transform duration-100 will-change-transform ${tone} ${
         pulse === "up" ? "scale-110" : pulse === "down" ? "scale-95" : "scale-100"
       } ${className}`}
     >
-      {money(value)}
+      {money(display.toFixed(2))}
     </strong>
   );
 }
