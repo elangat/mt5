@@ -30,7 +30,9 @@ services:
       - key: DEMO_TICK_INTERVAL_SECONDS
         value: "0.05"
       - key: BOT_TICK_INTERVAL_SECONDS
-        value: "0.25"
+        value: "0.5"
+      - key: BOT_MAX_ACCOUNTS_PER_CYCLE
+        value: "12"
       - key: BOT_SCALE_PRICE_STEP
         value: "0.02"
       - key: BOT_VOLUME
@@ -40,6 +42,13 @@ services:
     runtime: static
     buildCommand: cd frontend && npm ci && npm run build
     staticPublishPath: ./frontend/out
+    headers:
+      - path: /*
+        name: Cache-Control
+        value: no-cache
+      - path: /index.html
+        name: Cache-Control
+        value: no-cache, no-store, must-revalidate
     envVars:
       - key: NEXT_PUBLIC_API_URL
         value: https://mt5-76i7.onrender.com

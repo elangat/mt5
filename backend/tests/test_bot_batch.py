@@ -32,6 +32,7 @@ def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
     monkeypatch.setattr(main, "db_session", test_sessions)
     monkeypatch.setattr(main, "mid_price", Decimal("3573.30"))
     monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("1.00"))
+    main.mark_account_active(account_id)
 
     def set_rising_prices(end_price):
         main.recent_prices.clear()

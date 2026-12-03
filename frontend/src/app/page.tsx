@@ -830,7 +830,12 @@ export default function Home() {
     if (quotesResponse.ok) setWatchQuotes(await quotesResponse.json());
   }, [applyQuote]);
 
-  const refresh = useCallback(async () => {
+  const refreshInFlight = useRef(false);
+  const lastHistoryAtRef = useRef(0);
+
+  const refresh = useCallback(async (options?: { includeHistory?: boolean }) => {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
     try {
       const quoteStaleMs = Date.now() - lastQuoteAtRef.current;
       if (quoteSocketRef.current?.readyState !== WebSocket.OPEN || quoteStaleMs > 1500) {
@@ -840,29 +845,35 @@ export default function Home() {
         refreshFailureLogged.current = false;
         return;
       }
+      // Positions/account must not wait on history — a slow history call was blanking Trade.
+      const wantHistory = options?.includeHistory === true || Date.now() - lastHistoryAtRef.current > 5000;
       const [accountResponse, positionResponse, historyResponse] = await Promise.all([
         authenticatedFetch("/api/account"),
         authenticatedFetch("/api/positions"),
-        authenticatedFetch("/api/history"),
+        wantHistory ? authenticatedFetch("/api/history") : Promise.resolve(null),
       ]);
-      const responses = [accountResponse, positionResponse, historyResponse];
-      if (responses.some((response) => response.status === 401)) {
+      if (accountResponse.status === 401 || positionResponse.status === 401 || historyResponse?.status === 401) {
         invalidateSession(token);
         refreshFailureLogged.current = false;
         return;
       }
-      if (responses.some((response) => !response.ok)) {
-        throw new Error(`Dashboard data request failed (${responses.map((response) => response.status).join(", ")}).`);
+      if (!accountResponse.ok || !positionResponse.ok) {
+        throw new Error(`Dashboard data request failed (${accountResponse.status}, ${positionResponse.status}).`);
       }
       setAccount(await accountResponse.json());
       setPositions(await positionResponse.json());
-      setHistory(await historyResponse.json());
+      if (historyResponse?.ok) {
+        setHistory(await historyResponse.json());
+        lastHistoryAtRef.current = Date.now();
+      }
       refreshFailureLogged.current = false;
     } catch (reason) {
       if (!refreshFailureLogged.current) {
         console.warn("Dashboard refresh failed; keeping the last received data.", reason);
         refreshFailureLogged.current = true;
       }
+    } finally {
+      refreshInFlight.current = false;
     }
   }, [authenticatedFetch, invalidateSession, pullHttpQuotes, token]);
 
@@ -1019,8 +1030,8 @@ export default function Home() {
   useEffect(() => {
     const poll = () => { void refresh(); };
     const initialPoll = window.setTimeout(poll, 0);
-    // Keep polling hot so first bot entries appear instantly after open.
-    const timer = window.setInterval(poll, positions.length > 0 ? 100 : 150);
+    // Quotes stay on the websocket; account/positions poll gently so Render/Supabase stay responsive.
+    const timer = window.setInterval(poll, positions.length > 0 ? 400 : 500);
     return () => {
       window.clearTimeout(initialPoll);
       window.clearInterval(timer);

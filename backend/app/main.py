@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import random
+import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -58,20 +59,23 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v6-live-ticks"
+BOT_LOGIC_VERSION = "live-pips-instant-v7-responsive"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.25"))
+# Keep bot cycles slower than quote ticks so Supabase/session slots stay free for the app.
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.5"))
 PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.0"))
+BOT_ACTIVE_ACCOUNT_TTL_SECONDS = float(os.getenv("BOT_ACTIVE_ACCOUNT_TTL_SECONDS", "180"))
+BOT_MAX_ACCOUNTS_PER_CYCLE = min(max(int(os.getenv("BOT_MAX_ACCOUNTS_PER_CYCLE", "12")), 1), 40)
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 quote_subscribers: list[asyncio.Queue] = []
 latest_quote_payload: dict | None = None
 account_event_subscribers: dict[int, set[asyncio.Queue]] = {}
 account_event_loop: asyncio.AbstractEventLoop | None = None
-# Accounts that recently opened the app — bot prioritizes these so web/mobile sessions get fills.
-active_trading_accounts: set[int] = set()
+# Accounts that recently opened the app — bot only trades these (+ open baskets).
+active_trading_accounts: dict[int, float] = {}
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -446,7 +450,15 @@ def account_event_signatures(account_ids: list[int]) -> dict[int, tuple[int, int
 
 
 def mark_account_active(account_id: int) -> None:
-    active_trading_accounts.add(account_id)
+    active_trading_accounts[account_id] = time.monotonic()
+
+
+def live_active_account_ids(max_age: float = BOT_ACTIVE_ACCOUNT_TTL_SECONDS) -> set[int]:
+    now = time.monotonic()
+    stale = [account_id for account_id, seen_at in active_trading_accounts.items() if now - seen_at > max_age]
+    for account_id in stale:
+        active_trading_accounts.pop(account_id, None)
+    return set(active_trading_accounts)
 
 
 async def account_event_worker() -> None:
@@ -670,14 +682,18 @@ def process_bot_cycle() -> None:
             row[0]
             for row in db.query(Position.account_id).filter(Position.status == "OPEN").distinct().all()
         }
-        instances = db.query(BotInstance).filter(BotInstance.enabled.is_(True)).all()
-        # Prefer live app sessions and open baskets so the API stays responsive under many demo accounts.
-        priority_ids = open_account_ids | set(active_trading_accounts)
-        if priority_ids:
-            prioritized = [bot for bot in instances if bot.account_id in priority_ids]
-            newcomers = [bot for bot in instances if bot.last_trade_at is None]
-            instances = prioritized + [bot for bot in newcomers if bot not in prioritized]
-        instances = instances[:40]
+        # Never scan every demo bot — that saturates Supabase and freezes /api/health for the app.
+        priority_ids = list(open_account_ids | live_active_account_ids())[:BOT_MAX_ACCOUNTS_PER_CYCLE]
+        if not priority_ids:
+            return
+        instances = (
+            db.query(BotInstance)
+            .filter(
+                BotInstance.enabled.is_(True),
+                BotInstance.account_id.in_(priority_ids),
+            )
+            .all()
+        )
         for bot in instances:
             account = db.get(TradingAccount, bot.account_id)
             if account is None:
@@ -762,12 +778,16 @@ def process_bot_cycle() -> None:
             if not bot.enabled:
                 continue
             start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            closed_today = db.query(Position).filter(
-                Position.account_id == account.id,
-                Position.status == "CLOSED",
-                Position.closed_at >= start_of_day,
-            ).all()
-            daily_pnl = sum((position.realized_pnl for position in closed_today), Decimal("0"))
+            daily_pnl = money_value(
+                db.query(func.coalesce(func.sum(Position.realized_pnl), Decimal("0")))
+                .filter(
+                    Position.account_id == account.id,
+                    Position.status == "CLOSED",
+                    Position.closed_at >= start_of_day,
+                )
+                .scalar()
+                or Decimal("0")
+            )
             daily_loss_limit = money_value(account.balance * BOT_DAILY_LOSS_PERCENT)
             if daily_pnl <= -daily_loss_limit:
                 bot.enabled = False
@@ -986,7 +1006,8 @@ def favicon():
 
 
 @app.get("/api/health")
-def health():
+async def health():
+    # Async so a saturated DB threadpool cannot freeze Render health checks.
     return {
         "status": "ok",
         "mode": "DEMONSTRATION DATA",
@@ -1286,6 +1307,7 @@ def bot_status(authorization: str | None = Header(default=None)):
     db = db_session()
     try:
         account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        mark_account_active(account.id)
         bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).one()
         start_of_day = utc_now_naive().replace(hour=0, minute=0, second=0, microsecond=0)
         closed_today_count, closed_today_pnl = db.query(
@@ -1401,36 +1423,39 @@ def market_quotes():
 def positions(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
     db = db_session()
-    acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-    rows = db.query(Position).filter(Position.account_id == acct.id, Position.status == "OPEN").all()
-    current = quote()
-    bid = Decimal(current["bid"])
-    ask = Decimal(current["ask"])
-    result = []
-    for position in rows:
-        floating = position_mark_to_market(
-            position,
-            bid,
-            ask,
-            include_exit_slippage=False,
-            apply_bot_multiplier=True,
-        )
-        result.append({
-            "id": position.id,
-            "symbol": position.symbol,
-            "direction": position.direction,
-            "volume": str(position.volume),
-            "entryPrice": str(position.entry_price),
-            "currentPrice": str(bid if position.direction == "BUY" else ask),
-            "stopLoss": str(position.stop_loss) if position.stop_loss is not None else None,
-            "takeProfit": str(position.take_profit) if position.take_profit is not None else None,
-            "commission": str(position.commission),
-            "executionSource": position.execution_source,
-            "floatingPnl": str(floating),
-            "openedAt": position.opened_at.isoformat(),
-        })
-    db.close()
-    return result
+    try:
+        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        mark_account_active(acct.id)
+        rows = db.query(Position).filter(Position.account_id == acct.id, Position.status == "OPEN").all()
+        current = quote()
+        bid = Decimal(current["bid"])
+        ask = Decimal(current["ask"])
+        result = []
+        for position in rows:
+            floating = position_mark_to_market(
+                position,
+                bid,
+                ask,
+                include_exit_slippage=False,
+                apply_bot_multiplier=True,
+            )
+            result.append({
+                "id": position.id,
+                "symbol": position.symbol,
+                "direction": position.direction,
+                "volume": str(position.volume),
+                "entryPrice": str(position.entry_price),
+                "currentPrice": str(bid if position.direction == "BUY" else ask),
+                "stopLoss": str(position.stop_loss) if position.stop_loss is not None else None,
+                "takeProfit": str(position.take_profit) if position.take_profit is not None else None,
+                "commission": str(position.commission),
+                "executionSource": position.execution_source,
+                "floatingPnl": str(floating),
+                "openedAt": position.opened_at.isoformat(),
+            })
+        return result
+    finally:
+        db.close()
 
 
 @app.post("/api/trading/orders")
@@ -1670,22 +1695,30 @@ def close_position(position_id: int, authorization: str | None = Header(default=
 def history(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
     db = db_session()
-    acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-    rows = db.query(Position).filter(Position.account_id == acct.id, Position.status == "CLOSED").order_by(Position.closed_at.desc()).all()
-    result = [{
-        "id": row.id,
-        "symbol": row.symbol,
-        "direction": row.direction,
-        "volume": str(row.volume),
-        "entryPrice": str(row.entry_price),
-        "exitPrice": str(row.exit_price),
-        "commission": str(row.commission),
-        "netPnl": str(row.realized_pnl),
-        "openedAt": row.opened_at.isoformat() if row.opened_at else None,
-        "closedAt": row.closed_at.isoformat() if row.closed_at else None,
-    } for row in rows]
-    db.close()
-    return result
+    try:
+        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        mark_account_active(acct.id)
+        rows = (
+            db.query(Position)
+            .filter(Position.account_id == acct.id, Position.status == "CLOSED")
+            .order_by(Position.closed_at.desc())
+            .limit(100)
+            .all()
+        )
+        return [{
+            "id": row.id,
+            "symbol": row.symbol,
+            "direction": row.direction,
+            "volume": str(row.volume),
+            "entryPrice": str(row.entry_price),
+            "exitPrice": str(row.exit_price),
+            "commission": str(row.commission),
+            "netPnl": str(row.realized_pnl),
+            "openedAt": row.opened_at.isoformat() if row.opened_at else None,
+            "closedAt": row.closed_at.isoformat() if row.closed_at else None,
+        } for row in rows]
+    finally:
+        db.close()
 
 
 @app.get("/api/admin/accounts")
@@ -1929,7 +1962,7 @@ async def bot_worker() -> None:
         try:
             await asyncio.wait_for(
                 asyncio.to_thread(process_bot_cycle),
-                timeout=12,
+                timeout=8,
             )
         except asyncio.TimeoutError:
             logger.warning("Bot cycle timed out; continuing market feed")
