@@ -69,7 +69,7 @@ def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
         ).order_by(Position.id).all()
         assert len(positions) == 3
         assert {position.direction for position in positions} == {"BUY"}
-        assert [position.volume for position in positions] == [Decimal("0.01")] * 3
+        assert [position.volume for position in positions] == [Decimal("0.50")] * 3
         assert len({position.entry_price for position in positions}) == 3
         db.close()
 
@@ -108,11 +108,11 @@ def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
             account_id=account_id,
             symbol="XAUUSD",
             direction="BUY",
-            volume=Decimal("0.01"),
+            volume=Decimal("0.50"),
             entry_price=Decimal("3582.00"),
             stop_loss=Decimal("3500.00"),
             take_profit=Decimal("3600.00"),
-            commission=Decimal("0.01"),
+            commission=Decimal("0.50"),
             execution_source="BOT",
             opened_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=16),
         )

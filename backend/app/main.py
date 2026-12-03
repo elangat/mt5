@@ -16,10 +16,11 @@ from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSock
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, init_db
-from app.models import AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
+from app.models import AccountAuditEntry, AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
 from app.trading_bot import (
     BOT_ABSOLUTE_MAX_HOLD_SECONDS,
     BOT_TARGET_BASKET,
@@ -42,29 +43,32 @@ JWT_SECRET = os.getenv("JWT_SECRET", "development-only-change-me")
 CONTRACT_SIZE = Decimal(os.getenv("XAUUSD_CONTRACT_SIZE", "100"))
 SLIPPAGE = Decimal(os.getenv("XAUUSD_SLIPPAGE", "0.10"))
 COMMISSION_PER_LOT = Decimal(os.getenv("XAUUSD_COMMISSION", "1.00"))
-BOT_VOLUME = Decimal(os.getenv("BOT_VOLUME", "0.01"))
+# Live-pips reference uses equal 0.50 lots so each gold pip visibly moves the counter.
+BOT_VOLUME = Decimal(os.getenv("BOT_VOLUME", "0.50"))
 BOT_MAX_OPEN_POSITIONS = min(max(int(os.getenv("BOT_MAX_OPEN_POSITIONS", "5")), 1), 5)
-BOT_MIN_MOMENTUM = Decimal(os.getenv("BOT_MIN_MOMENTUM", "0.05"))
-BOT_MIN_TREND_GAP = Decimal(os.getenv("BOT_MIN_TREND_GAP", "0.10"))
-BOT_MIN_TREND_MOVE = Decimal(os.getenv("BOT_MIN_TREND_MOVE", "0.20"))
+BOT_MIN_MOMENTUM = Decimal(os.getenv("BOT_MIN_MOMENTUM", "0.02"))
+BOT_MIN_TREND_GAP = Decimal(os.getenv("BOT_MIN_TREND_GAP", "0.05"))
+BOT_MIN_TREND_MOVE = Decimal(os.getenv("BOT_MIN_TREND_MOVE", "0.08"))
 BOT_MAX_SPREAD = Decimal(os.getenv("BOT_MAX_SPREAD", "0.40"))
 BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "0"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
 BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "1"))
-BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "8"))
+BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "6"))
 # Match the live-pips reference: stack equal lots and flip them within seconds.
-BOT_MIN_HOLD_SECONDS = 4
-BOT_MAX_HOLD_SECONDS = 12
+BOT_MIN_HOLD_SECONDS = 2
+BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-stack-v2-hard-reset"
+BOT_LOGIC_VERSION = "live-pips-stack-v3-smooth-ticks"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.20"))
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.04"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.12"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 quote_subscribers: list[asyncio.Queue] = []
 latest_quote_payload: dict | None = None
+account_event_subscribers: dict[int, set[asyncio.Queue]] = {}
+account_event_loop: asyncio.AbstractEventLoop | None = None
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -98,7 +102,8 @@ MARKET_SPECS: dict[str, dict] = {
     "NZDUSD": {"mid": Decimal("0.59864"), "spread": Decimal("0.00014"), "digits": 5, "pip": Decimal("0.0001"), "tick": Decimal("0.00005")},
     "EURJPY": {"mid": Decimal("162.417"), "spread": Decimal("0.012"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.015")},
     "GBPJPY": {"mid": Decimal("209.395"), "spread": Decimal("0.016"), "digits": 3, "pip": Decimal("0.01"), "tick": Decimal("0.018")},
-    "XAUUSD": {"mid": mid_price, "spread": Decimal("0.16"), "digits": 2, "pip": Decimal("0.01"), "tick": Decimal("0.01")},
+    # Tight gold spread so 0.50-lot counters move in ~0.50 steps like the live-pips video.
+    "XAUUSD": {"mid": mid_price, "spread": Decimal("0.02"), "digits": 2, "pip": Decimal("0.01"), "tick": Decimal("0.01")},
 }
 market_books: dict[str, dict] = {
     symbol: {
@@ -140,6 +145,13 @@ class PendingOrderRequest(BaseModel):
 class LedgerRequest(BaseModel):
     amount: Decimal = Field(gt=0)
     idempotency_key: str
+
+
+class AccountTransactionRequest(BaseModel):
+    transaction_type: Literal["TOP_UP", "DEDUCTION", "WITHDRAWAL"]
+    amount: Decimal = Field(gt=0, max_digits=20, decimal_places=2)
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    reason: str = Field(default="", max_length=500)
 
 
 class BotControlRequest(BaseModel):
@@ -304,18 +316,30 @@ def tick_market_books() -> None:
         book = market_books[symbol]
         pip = spec["pip"]
         digits = int(spec["digits"])
-        # Dense 1-pip stream with rare bursts — closer to live MT5 gold/FX feel.
+        # Keep gold ticking almost every frame so position counters visibly move.
         roll = random.random()
-        if roll < 0.08:
-            steps = 0
-        elif roll < 0.82:
-            steps = 1
-        elif roll < 0.95:
-            steps = 2
+        if symbol == "XAUUSD":
+            if roll < 0.02:
+                steps = 0
+            elif roll < 0.78:
+                steps = 1
+            elif roll < 0.94:
+                steps = 2
+            else:
+                steps = 3
+            flip_chance = 0.07
         else:
-            steps = 3
+            if roll < 0.08:
+                steps = 0
+            elif roll < 0.82:
+                steps = 1
+            elif roll < 0.95:
+                steps = 2
+            else:
+                steps = 3
+            flip_chance = 0.045
         # Persist direction most of the time so prices drift smoothly instead of flicker.
-        if random.random() < 0.045:
+        if random.random() < flip_chance:
             book["direction"] *= -1
         delta = pip * steps * book["direction"]
         # Mild pull toward the session open so books don't runaway.
@@ -362,6 +386,26 @@ def money_value(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def notify_account_changed(account_id: int) -> None:
+    loop = account_event_loop
+    if loop is None or loop.is_closed():
+        return
+
+    def publish() -> None:
+        for queue in account_event_subscribers.get(account_id, set()):
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait({"type": "account_updated"})
+            except asyncio.QueueFull:
+                logger.warning("Account event queue is full for account %s", account_id)
+
+    loop.call_soon_threadsafe(publish)
+
+
 def position_mark_to_market(
     position: Position,
     bid: Decimal,
@@ -405,6 +449,10 @@ def create_virtual_close(
     reason: str,
     bot: BotInstance | None = None,
 ) -> Decimal:
+    if position.status != "OPEN":
+        return position.realized_pnl
+    if position.status != "OPEN":
+        return position.realized_pnl or Decimal("0")
     current = quote()
     bid = Decimal(current["bid"])
     ask = Decimal(current["ask"])
@@ -526,6 +574,7 @@ def process_bot_cycle() -> None:
                 Position.account_id == account.id,
                 Position.status == "OPEN",
             ).all()
+            live_momentum = momentum_signal(prices, BOT_MIN_MOMENTUM)
             for position in list(open_positions):
                 if position.execution_source != "BOT":
                     continue
@@ -561,6 +610,14 @@ def process_bot_cycle() -> None:
                             position.take_profit,
                             confirmed_direction,
                         )
+                    # Flip as soon as momentum turns — avoids SELL-only baskets that hang until timeout.
+                    if (
+                        reason is None
+                        and held_for >= min_hold
+                        and live_momentum is not None
+                        and live_momentum != position.direction
+                    ):
+                        reason = "trend_reversal"
                     if reason:
                         create_virtual_close(db, account, position, reason, bot)
                 except Exception:
@@ -622,23 +679,40 @@ def process_bot_cycle() -> None:
                 bot.status_message = "Waiting: spread exceeds trend limit"
                 continue
             price_change = momentum_change(prices)
-            direction = confirmed_direction
+            # Prefer confirmed trend, then live momentum so BUY and SELL both fire.
+            direction = confirmed_direction or live_momentum
+            last_closed = (
+                db.query(Position)
+                .filter(
+                    Position.account_id == account.id,
+                    Position.status == "CLOSED",
+                    Position.execution_source == "BOT",
+                )
+                .order_by(Position.closed_at.desc())
+                .first()
+            )
+            last_direction = last_closed.direction if last_closed is not None else None
             if open_positions:
                 # Keep scaling the live basket even if the strict trend filter flickers off.
                 basket_direction = open_positions[0].direction
                 if direction is None:
                     direction = basket_direction
                 elif direction != basket_direction:
-                    bot.status_message = "Waiting: existing bot positions have opposite direction"
+                    # Exit loop already closed on momentum flip; wait one cycle before re-entry.
+                    bot.status_message = f"Waiting: flipping toward {direction}"
                     continue
             elif direction is None:
-                # Escalate entry aggression before the 20s idle cap.
+                # Escalate entry aggression before the idle cap; alternate sides when flat.
                 if idle_for >= BOT_MAX_IDLE_SECONDS:
                     direction = momentum_signal(prices) or (
-                        "BUY" if (price_change or Decimal("0")) >= 0 else "SELL"
+                        ("SELL" if last_direction == "BUY" else "BUY")
+                        if last_direction
+                        else ("BUY" if (price_change or Decimal("0")) >= 0 else "SELL")
                     )
-                elif idle_for >= max(8, BOT_MAX_IDLE_SECONDS // 2):
-                    direction = momentum_signal(prices, BOT_MIN_MOMENTUM)
+                elif idle_for >= max(2, BOT_MAX_IDLE_SECONDS // 2):
+                    direction = momentum_signal(prices, BOT_MIN_MOMENTUM) or (
+                        ("SELL" if last_direction == "BUY" else "BUY") if last_direction else None
+                    )
             if direction is None:
                 bot.status_message = "Waiting for trend and momentum alignment"
                 continue
@@ -652,13 +726,15 @@ def process_bot_cycle() -> None:
             if open_positions:
                 trend_ok = (
                     confirmed_direction == direction
+                    or live_momentum == direction
                     or confirmed_momentum_signal(prices, BOT_MIN_MOMENTUM) == direction
                 )
                 if not trend_ok:
                     bot.status_message = "Waiting: trend must stay aligned before stacking more legs"
                     continue
 
-            execution = ask + SLIPPAGE if direction == "BUY" else bid - SLIPPAGE
+            # Enter near market so floating PnL ticks from the first pip like the reference video.
+            execution = ask if direction == "BUY" else bid
             slots = entry_batch_size(
                 price_change or Decimal("0"),
                 BOT_MIN_MOMENTUM,
@@ -718,6 +794,8 @@ def process_bot_cycle() -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
+    global account_event_loop
+    account_event_loop = asyncio.get_running_loop()
     # Retries cover brief Supabase pool saturation during Render rolling restarts.
     last_error: Exception | None = None
     for attempt in range(1, 9):
@@ -779,6 +857,8 @@ def health():
 
 @app.post("/api/auth/register")
 def register(request: AuthRequest):
+    if os.getenv("ALLOW_PUBLIC_REGISTRATION", "true").lower() not in {"1", "true", "yes"}:
+        raise HTTPException(status_code=403, detail="Public registration is disabled")
     db = db_session()
     if db.query(User).filter(User.email == request.email.lower()).first():
         db.close()
@@ -828,6 +908,7 @@ def account(authorization: str | None = Header(default=None)):
             position,
             bid,
             ask,
+            include_exit_slippage=False,
             apply_bot_multiplier=True,
         )
         used_margin += position.volume * CONTRACT_SIZE * mid_price * MARGIN_RATE
@@ -851,6 +932,143 @@ def account(authorization: str | None = Header(default=None)):
         "openPositions": len(positions),
     }
     db.close()
+    return result
+
+
+@app.get("/api/account/transactions")
+def account_transactions(authorization: str | None = Header(default=None)):
+    user = current_user(authorization)
+    db = db_session()
+    try:
+        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        rows = db.query(LedgerEntry).filter(
+            LedgerEntry.account_id == acct.id,
+        ).order_by(LedgerEntry.created_at.desc(), LedgerEntry.id.desc()).limit(250).all()
+        return [{
+            "id": entry.id,
+            "type": entry.transaction_type,
+            "amount": str(entry.amount),
+            "balanceAfter": str(entry.balance_after),
+            "createdAt": entry.created_at.isoformat(),
+        } for entry in rows]
+    finally:
+        db.close()
+
+
+@app.get("/api/account/reconciliation")
+def account_reconciliation(authorization: str | None = Header(default=None)):
+    user = current_user(authorization)
+    db = db_session()
+    try:
+        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        ledger_total = db.query(
+            func.coalesce(func.sum(LedgerEntry.amount), Decimal("0")),
+        ).filter(LedgerEntry.account_id == acct.id).scalar()
+        difference = money_value(acct.balance - (ledger_total or Decimal("0")))
+        return {
+            "accountId": acct.id,
+            "balance": str(acct.balance),
+            "ledgerBalance": str(money_value(ledger_total or Decimal("0"))),
+            "difference": str(difference),
+            "reconciled": difference == 0,
+        }
+    finally:
+        db.close()
+
+
+@app.post("/api/account/transactions")
+def create_account_transaction(
+    request: AccountTransactionRequest,
+    authorization: str | None = Header(default=None),
+):
+    user = current_user(authorization)
+    amount = money_value(request.amount)
+    if amount <= 0:
+        raise HTTPException(status_code=422, detail="Amount must be at least 0.01")
+    db = db_session()
+    try:
+        account = db.query(TradingAccount).filter(
+            TradingAccount.user_id == user.id,
+        ).with_for_update().one()
+        existing = db.query(LedgerEntry).filter(
+            LedgerEntry.idempotency_key == request.idempotency_key,
+        ).first()
+        if existing:
+            raise HTTPException(status_code=409, detail="Operation already processed")
+
+        signed_amount = amount if request.transaction_type == "TOP_UP" else -amount
+        next_balance = money_value(account.balance + signed_amount)
+        if next_balance < 0:
+            raise HTTPException(status_code=422, detail="Insufficient account balance")
+
+        if signed_amount < 0:
+            positions = db.query(Position).filter(
+                Position.account_id == account.id,
+                Position.status == "OPEN",
+            ).all()
+            used_margin = sum(
+                (position.volume * CONTRACT_SIZE * mid_price * MARGIN_RATE for position in positions),
+                Decimal("0"),
+            )
+            quote_data = quote()
+            floating = sum(
+                (
+                    position_mark_to_market(
+                        position,
+                        Decimal(quote_data["bid"]),
+                        Decimal(quote_data["ask"]),
+                        apply_bot_multiplier=True,
+                    )
+                    for position in positions
+                ),
+                Decimal("0"),
+            )
+            if next_balance + floating < used_margin:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Deduction would breach open-position margin protection",
+                )
+
+        labels = {
+            "TOP_UP": "SIMULATED TOP-UP",
+            "DEDUCTION": "SIMULATED DEDUCTION",
+            "WITHDRAWAL": "SIMULATED WITHDRAWAL",
+        }
+        account.balance = next_balance
+        entry = LedgerEntry(
+            account_id=account.id,
+            transaction_type=labels[request.transaction_type],
+            amount=signed_amount,
+            balance_after=next_balance,
+            idempotency_key=request.idempotency_key,
+        )
+        db.add(entry)
+        db.add(AccountAuditEntry(
+            account_id=account.id,
+            action=labels[request.transaction_type],
+            idempotency_key=request.idempotency_key,
+            details=json.dumps({
+                "amount": str(signed_amount),
+                "balanceAfter": str(next_balance),
+                "reason": request.reason.strip(),
+            }, sort_keys=True),
+        ))
+        db.commit()
+        db.refresh(entry)
+        result = {
+            "id": entry.id,
+            "status": "completed",
+            "type": entry.transaction_type,
+            "amount": str(entry.amount),
+            "balanceAfter": str(entry.balance_after),
+            "createdAt": entry.created_at.isoformat(),
+        }
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Operation already processed")
+    finally:
+        db.close()
+    notify_account_changed(account.id)
     return result
 
 
@@ -975,6 +1193,7 @@ def positions(authorization: str | None = Header(default=None)):
             position,
             bid,
             ask,
+            include_exit_slippage=False,
             apply_bot_multiplier=True,
         )
         result.append({

@@ -33,6 +33,17 @@ button, input { font: inherit; }
   }
 }
 
+@keyframes fadeSlide {
+  from {
+    transform: translateY(6px);
+    opacity: 0.35;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
 /* MetaTrader-style dotted leaders between Trade labels and values */
 .trade-dot-leader {
   flex: 1 1 auto;

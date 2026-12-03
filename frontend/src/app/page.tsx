@@ -98,7 +98,6 @@ type Position = {
   openedAt?: string;
 };
 const CONTRACT_SIZE = 100;
-const QUOTE_SLIPPAGE = 0.1;
 const MARGIN_RATE = 0.01;
 const BOT_PROFIT_MULTIPLIER = 5;
 const BOT_LOSS_MULTIPLIER = 0.5;
@@ -288,10 +287,10 @@ function livePositionMark(position: Position, quote: Quote) {
   const entry = Number(position.entryPrice);
   const volume = Number(position.volume);
   const commission = Number(position.commission || 0);
+  // MT5-style mark: BUY on bid, SELL on ask — no extra exit slippage so each pip moves the counter.
   const currentPrice = position.direction === "BUY" ? bid : ask;
-  const mark = position.direction === "BUY" ? bid - QUOTE_SLIPPAGE : ask + QUOTE_SLIPPAGE;
   let floatingPnl = (
-    (position.direction === "BUY" ? mark - entry : entry - mark) * volume * CONTRACT_SIZE
+    (position.direction === "BUY" ? currentPrice - entry : entry - currentPrice) * volume * CONTRACT_SIZE
     - commission
   );
   if (position.executionSource === "BOT") {
@@ -301,6 +300,31 @@ function livePositionMark(position: Position, quote: Quote) {
     currentPrice: currentPrice.toFixed(2),
     floatingPnl: floatingPnl.toFixed(2),
   };
+}
+
+function LivePnlValue({ value, className = "" }: { value: string; className?: string }) {
+  const numeric = Number(value);
+  const previous = useRef(numeric);
+  const [pulse, setPulse] = useState<"up" | "down" | null>(null);
+
+  useEffect(() => {
+    if (!Number.isFinite(numeric) || numeric === previous.current) return;
+    setPulse(numeric > previous.current ? "up" : "down");
+    previous.current = numeric;
+    const timer = window.setTimeout(() => setPulse(null), 140);
+    return () => window.clearTimeout(timer);
+  }, [numeric]);
+
+  const tone = numeric >= 0 ? "text-[#6498e4]" : "text-[#d7747b]";
+  return (
+    <strong
+      className={`inline-block origin-right tabular-nums transition-transform duration-100 will-change-transform ${tone} ${
+        pulse === "up" ? "scale-110" : pulse === "down" ? "scale-95" : "scale-100"
+      } ${className}`}
+    >
+      {money(value)}
+    </strong>
+  );
 }
 
 function historyDate(value: string | null | undefined) {
@@ -921,8 +945,8 @@ export default function Home() {
   useEffect(() => {
     const poll = () => { void refresh(); };
     const initialPoll = window.setTimeout(poll, 0);
-    // Fast poll while trades are open so multi-leg bot scale-ins appear quickly.
-    const timer = window.setInterval(poll, positions.length > 0 ? 250 : 1000);
+    // Fast poll while trades are open so multi-leg bot scale-ins appear on every stack.
+    const timer = window.setInterval(poll, positions.length > 0 ? 120 : 700);
     return () => {
       window.clearTimeout(initialPoll);
       window.clearInterval(timer);
@@ -1227,7 +1251,9 @@ export default function Home() {
           {tab !== "Charts" && <div className={`min-w-0 ${tab === "Trade" ? "leading-[1.15]" : "leading-tight"}`}>
             <p className={`${tab === "Trade" ? "text-[18px] font-bold tracking-[-0.01em] text-[#111]" : "text-[17px]"}`}>{title}</p>
             {tab === "Trade" && !showBalanceMenu && livePositions.length > 0 && (
-              <p className="text-[14px] font-medium tabular-nums text-[#6394d9]">{money(String(floating))} USD</p>
+              <p className="text-[14px] font-medium tabular-nums text-[#6394d9]">
+                <LivePnlValue value={floating.toFixed(2)} className="text-[14px] font-medium" /> USD
+              </p>
             )}
             {tab === "History" && <p className="text-[15px] text-[#777777]">All symbols</p>}
           </div>}
@@ -1400,7 +1426,7 @@ export default function Home() {
                       void closePosition(position.id);
                     }
                   }}
-                  className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2 active:bg-[#f5f5f5]"
+                  className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2 active:bg-[#f5f5f5] animate-[fadeSlide_180ms_ease-out]"
                 >
                   <div className="min-w-0">
                     <p className="text-[16px] font-bold leading-6">
@@ -1410,7 +1436,7 @@ export default function Home() {
                       {formatMtPrice(position.entryPrice)} <span className="text-[#9a9a9a]">↗</span> {formatMtPrice(position.currentPrice)}
                     </p>
                   </div>
-                  <strong className={`ml-3 shrink-0 text-[18px] tabular-nums ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
+                  <LivePnlValue value={position.floatingPnl} className="ml-3 shrink-0 text-[18px]" />
                 </article>
               ))}
             </section>
