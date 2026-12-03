@@ -2,6 +2,7 @@ import asyncio
 import concurrent.futures
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import random
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
@@ -62,7 +64,7 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v8-memory"
+BOT_LOGIC_VERSION = "live-pips-instant-v8.1-memory"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
@@ -76,6 +78,7 @@ DEMO_ACCOUNT_POOL_SIZE = min(max(int(os.getenv("DEMO_ACCOUNT_POOL_SIZE", "24")),
 # Dedicated workers so bot/pending DB cycles cannot exhaust uvicorn's default threadpool
 # (that starvation made /api/auth/demo and /api/account hang while /api/health stayed up).
 _db_worker_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="db-worker")
+_db_lookup_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="db-lookup")
 _db_worker_lock = threading.Lock()
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 quote_subscribers: list[asyncio.Queue] = []
@@ -84,6 +87,9 @@ account_event_subscribers: dict[int, set[asyncio.Queue]] = {}
 account_event_loop: asyncio.AbstractEventLoop | None = None
 # Accounts that recently opened the app — bot only trades these (+ open baskets).
 active_trading_accounts: dict[int, float] = {}
+# JWT sessions resolved without Supabase on the hot path.
+_session_users: dict[int, "SessionUser"] = {}
+_ephemeral_id_seq = itertools.count(start=5_000_000)
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -221,7 +227,46 @@ def create_token(user_id: int) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
 
-def current_user(authorization: str | None) -> User:
+@dataclass
+class SessionUser:
+    id: int
+    email: str
+    name: str
+    role: str = "user"
+    active: bool = True
+    created_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.created_at is None:
+            self.created_at = utc_now_naive()
+
+
+def cache_session_user(user: User | SessionUser) -> SessionUser:
+    cached = SessionUser(
+        id=user.id,
+        email=user.email,
+        name=getattr(user, "name", "Demo Trader"),
+        role=getattr(user, "role", "user") or "user",
+        active=bool(getattr(user, "active", True)),
+        created_at=getattr(user, "created_at", None) or utc_now_naive(),
+    )
+    _session_users[cached.id] = cached
+    return cached
+
+
+def _load_user_from_db(user_id: int) -> User | None:
+    db = db_session()
+    try:
+        user = db.get(User, user_id)
+        if user is None:
+            return None
+        db.expunge(user)
+        return user
+    finally:
+        db.close()
+
+
+def current_user(authorization: str | None) -> SessionUser:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Authentication required")
     try:
@@ -229,19 +274,31 @@ def current_user(authorization: str | None) -> User:
         user_id = int(payload["sub"])
     except (jwt.InvalidTokenError, KeyError, ValueError):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
-    db = db_session()
+
+    cached = _session_users.get(user_id)
+    if cached is not None and cached.active:
+        return cached
+
+    state = paper_runtime.get_by_user_id(user_id)
+    if state is not None:
+        return cache_session_user(SessionUser(
+            id=user_id,
+            email=state.email,
+            name="Demo Trader",
+            role="user",
+            active=True,
+        ))
+
     try:
-        user = db.get(User, user_id)
-        if not user or not user.active:
-            raise HTTPException(status_code=401, detail="Account unavailable")
-        # Detach while the session is open so later attribute access cannot lazy-load.
-        db.expunge(user)
-        return user
-    finally:
-        db.close()
+        user = _db_lookup_executor.submit(_load_user_from_db, user_id).result(timeout=2.5)
+    except Exception:
+        user = None
+    if not user or not user.active:
+        raise HTTPException(status_code=401, detail="Account unavailable")
+    return cache_session_user(user)
 
 
-def require_admin(authorization: str | None) -> User:
+def require_admin(authorization: str | None) -> SessionUser:
     user = current_user(authorization)
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
@@ -841,10 +898,29 @@ async def health():
     }
 
 
-def _activate_paper_session(user: User, account: TradingAccount, *, reset_memory: bool = False) -> dict:
+def _activate_paper_session(user: User | SessionUser, account: TradingAccount, *, reset_memory: bool = False) -> dict:
     ensure_memory_account(account, user, bot_enabled=True, reset=reset_memory)
+    cache_session_user(user)
     mark_account_active(account.id)
     return {"access_token": create_token(user.id), "token_type": "bearer"}
+
+
+def _create_ephemeral_demo_session() -> dict:
+    """DB-free demo session so Trade keeps working when Supabase is saturated."""
+    user_id = next(_ephemeral_id_seq)
+    email = f"live{user_id}@aurum.local"
+    user = SessionUser(id=user_id, email=email, name="Demo Trader", role="user", active=True)
+    cache_session_user(user)
+    paper_runtime.reset_account(
+        account_id=user_id,
+        user_id=user_id,
+        email=email,
+        balance=Decimal("10000.00"),
+        realized_pnl=Decimal("0.00"),
+        bot_enabled=True,
+    )
+    mark_account_active(user_id)
+    return {"access_token": create_token(user_id), "token_type": "bearer"}
 
 
 def _create_paper_account(*, email: str, password: str, name: str, reset_memory: bool = True) -> dict:
@@ -947,14 +1023,12 @@ def _acquire_demo_session() -> dict:
 
 @app.post("/api/auth/demo")
 async def demo_session():
-    """Paper demo login — reuses a bounded account pool and seeds the in-memory runtime."""
+    """Paper demo login — pool first, otherwise a DB-free memory session."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_acquire_demo_session), timeout=12)
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=503, detail="Demo login timed out; retry shortly")
-    except Exception:
-        logger.exception("Demo login failed")
-        raise HTTPException(status_code=503, detail="Demo login unavailable; retry shortly")
+        return await asyncio.wait_for(asyncio.to_thread(_acquire_demo_session), timeout=3)
+    except Exception as error:
+        logger.warning("Demo pool unavailable (%s); using ephemeral memory session", error)
+        return _create_ephemeral_demo_session()
 
 
 @app.post("/api/auth/register")
@@ -1009,21 +1083,42 @@ def create_account_events_ticket(authorization: str | None = Header(default=None
     return {"ticket": ticket}
 
 
-def _memory_state_for_user(user: User):
+def _memory_state_for_user(user: User | SessionUser):
     state = paper_runtime.get_by_user_id(user.id)
     if state is not None:
+        paper_runtime.touch(state.account_id)
         return state
-    db = db_session()
-    try:
-        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-        bot = db.query(BotInstance).filter(BotInstance.account_id == acct.id).first()
-        return ensure_memory_account(
-            acct,
-            user,
-            bot_enabled=True if bot is None else bool(bot.enabled),
+    # Ephemeral memory users never exist in Supabase.
+    if user.id >= 5_000_000:
+        return paper_runtime.reset_account(
+            account_id=user.id,
+            user_id=user.id,
+            email=user.email,
+            bot_enabled=True,
         )
-    finally:
-        db.close()
+    try:
+        def load():
+            db = db_session()
+            try:
+                acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+                bot = db.query(BotInstance).filter(BotInstance.account_id == acct.id).first()
+                return ensure_memory_account(
+                    acct,
+                    user,
+                    bot_enabled=True if bot is None else bool(bot.enabled),
+                )
+            finally:
+                db.close()
+
+        return _db_lookup_executor.submit(load).result(timeout=2.5)
+    except Exception:
+        # Last resort: create an in-memory book for this JWT so Trade still works.
+        return paper_runtime.reset_account(
+            account_id=user.id,
+            user_id=user.id,
+            email=user.email,
+            bot_enabled=True,
+        )
 
 
 @app.get("/api/account")
@@ -1733,6 +1828,53 @@ async def websocket_endpoint(websocket: WebSocket):
     finally:
         if queue in quote_subscribers:
             quote_subscribers.remove(queue)
+
+
+@app.websocket("/ws/account")
+async def account_events_socket(websocket: WebSocket, ticket: str = ""):
+    """Push in-memory account/position snapshots to the Trade tab."""
+    await websocket.accept()
+    account_id: int | None = None
+    queue: asyncio.Queue | None = None
+    try:
+        payload = jwt.decode(ticket, JWT_SECRET, algorithms=["HS256"])
+        if payload.get("scope") != "account-events":
+            await websocket.close(code=4403)
+            return
+        user_id = int(payload["sub"])
+        state = paper_runtime.get_by_user_id(user_id)
+        if state is None:
+            cached = _session_users.get(user_id)
+            if cached is not None:
+                state = _memory_state_for_user(cached)
+        if state is None:
+            await websocket.close(code=4404)
+            return
+        account_id = state.account_id
+        mark_account_active(account_id)
+        queue = asyncio.Queue(maxsize=4)
+        account_event_subscribers.setdefault(account_id, set()).add(queue)
+        snapshot = _memory_snapshot_for(account_id)
+        if snapshot is not None:
+            await websocket.send_json(snapshot)
+        while True:
+            message = await queue.get()
+            await websocket.send_json(message)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        logger.exception("Account event socket failed")
+        try:
+            await websocket.close(code=1011)
+        except Exception:
+            return
+    finally:
+        if account_id is not None and queue is not None:
+            subscribers = account_event_subscribers.get(account_id)
+            if subscribers and queue in subscribers:
+                subscribers.remove(queue)
+            if subscribers is not None and not subscribers:
+                account_event_subscribers.pop(account_id, None)
 
 
 async def demo_feed() -> None:

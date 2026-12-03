@@ -806,6 +806,7 @@ export default function Home() {
 
   const authenticatedFetch = useCallback((path: string, options: RequestInit = {}) => fetch(`${API}${path}`, {
     ...options,
+    signal: options.signal ?? AbortSignal.timeout(12000),
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
@@ -993,21 +994,29 @@ export default function Home() {
     async function ensureSession() {
       let saved = localStorage.getItem("aurum_token");
       if (saved) {
-        const validation = await fetch(`${API}/api/account`, {
-          headers: { Authorization: `Bearer ${saved}` },
-        });
-        if (validation.status === 401) {
+        try {
+          const validation = await fetch(`${API}/api/account`, {
+            headers: { Authorization: `Bearer ${saved}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (validation.status === 401 || !validation.ok) {
+            localStorage.removeItem("aurum_token");
+            saved = null;
+          }
+        } catch {
+          // Stale tokens against a wedged DB path must not block a fresh memory demo.
           localStorage.removeItem("aurum_token");
           saved = null;
-        } else if (!validation.ok) {
-          throw new Error(`Demo account validation failed (${validation.status}).`);
         }
       }
       if (!saved) {
         let lastError: Error | null = null;
         for (let attempt = 0; attempt < 4; attempt += 1) {
           try {
-            const response = await fetch(`${API}/api/auth/demo`, { method: "POST" });
+            const response = await fetch(`${API}/api/auth/demo`, {
+              method: "POST",
+              signal: AbortSignal.timeout(10000),
+            });
             if (!response.ok) {
               throw new Error(`Demo account login failed (${response.status}).`);
             }
@@ -1017,7 +1026,7 @@ export default function Home() {
             break;
           } catch (reason) {
             lastError = reason instanceof Error ? reason : new Error("Demo login failed.");
-            await new Promise((resolve) => window.setTimeout(resolve, 800 * (attempt + 1)));
+            await new Promise((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
           }
         }
         if (!saved && lastError) throw lastError;
@@ -1042,13 +1051,13 @@ export default function Home() {
   useEffect(() => {
     const poll = () => { void refresh(); };
     const initialPoll = window.setTimeout(poll, 0);
-    // Prefer websocket account snapshots; HTTP is only a slow safety net.
-    const timer = window.setInterval(poll, 2000);
+    // Faster while flat so the first bot basket appears; relax once positions are open / WS is live.
+    const timer = window.setInterval(poll, positions.length > 0 ? 1500 : 500);
     return () => {
       window.clearTimeout(initialPoll);
       window.clearInterval(timer);
     };
-  }, [refresh]);
+  }, [positions.length, refresh]);
 
   async function trade(direction: "BUY" | "SELL") {
     if (!token) {
