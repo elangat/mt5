@@ -38,7 +38,7 @@ services:
       - key: BOT_SCALE_PRICE_STEP
         value: "0.02"
       - key: BOT_VOLUME
-        value: "0.50"
+        value: "0.01"
   - type: web
     name: mt5-web
     runtime: static

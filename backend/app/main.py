@@ -49,8 +49,8 @@ JWT_SECRET = os.getenv("JWT_SECRET", "development-only-change-me")
 CONTRACT_SIZE = Decimal(os.getenv("XAUUSD_CONTRACT_SIZE", "100"))
 SLIPPAGE = Decimal(os.getenv("XAUUSD_SLIPPAGE", "0.10"))
 COMMISSION_PER_LOT = Decimal(os.getenv("XAUUSD_COMMISSION", "1.00"))
-# Live-pips reference uses equal 0.50 lots so each gold pip visibly moves the counter.
-BOT_VOLUME = Decimal(os.getenv("BOT_VOLUME", "0.50"))
+# Default paper lot size for automatic bot entries.
+BOT_VOLUME = Decimal(os.getenv("BOT_VOLUME", "0.01"))
 BOT_MAX_OPEN_POSITIONS = min(max(int(os.getenv("BOT_MAX_OPEN_POSITIONS", "5")), 1), 5)
 BOT_MIN_MOMENTUM = Decimal(os.getenv("BOT_MIN_MOMENTUM", "0.02"))
 BOT_MIN_TREND_GAP = Decimal(os.getenv("BOT_MIN_TREND_GAP", "0.05"))

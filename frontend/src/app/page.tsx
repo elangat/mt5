@@ -750,7 +750,7 @@ export default function Home() {
   const [positions, setPositions] = useState<Position[]>([]);
   const [history, setHistory] = useState<Trade[]>([]);
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
-  const [volume, setVolume] = useState("0.10");
+  const [volume, setVolume] = useState("0.01");
   const [showOrder, setShowOrder] = useState(false);
   const [showSideMenu, setShowSideMenu] = useState(false);
   const [showAccounts, setShowAccounts] = useState(false);

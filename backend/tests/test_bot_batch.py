@@ -50,7 +50,7 @@ def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
         positions = sorted(state.open_positions, key=lambda item: item.id)
         assert len(positions) == 3
         assert {position.direction for position in positions} == {"BUY"}
-        assert [position.volume for position in positions] == [Decimal("0.50")] * 3
+        assert [position.volume for position in positions] == [Decimal("0.01")] * 3
         assert len({position.entry_price for position in positions}) == 3
 
         for position in positions:
@@ -85,11 +85,11 @@ def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
         expired = paper_runtime.open_manual(
             state,
             direction="BUY",
-            volume=Decimal("0.50"),
+            volume=Decimal("0.01"),
             execution=Decimal("3582.00"),
             stop_loss=Decimal("3500.00"),
             stop_distance=main.BOT_STOP_DISTANCE,
-            commission=Decimal("0.50"),
+            commission=Decimal("0.01"),
         )
         expired.execution_source = "BOT"
         expired.take_profit = Decimal("3600.00")
