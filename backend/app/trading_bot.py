@@ -6,7 +6,8 @@ import random
 
 BOT_PROFIT_MULTIPLIER = Decimal("5")
 BOT_LOSS_MULTIPLIER = Decimal("0.5")
-BOT_ABSOLUTE_MAX_HOLD_SECONDS = 30
+BOT_ABSOLUTE_MAX_HOLD_SECONDS = 45
+BOT_MIN_ENTRY_BATCH = 3
 
 
 def as_naive_utc(value: datetime) -> datetime:
@@ -18,8 +19,8 @@ def as_naive_utc(value: datetime) -> datetime:
 
 def bot_hold_duration_seconds(
     position_id: int,
-    minimum_seconds: int = 3,
-    maximum_seconds: int = 8,
+    minimum_seconds: int = 25,
+    maximum_seconds: int = 45,
 ) -> int:
     if position_id < 1:
         raise ValueError("position_id must be positive")
@@ -194,16 +195,18 @@ def entry_batch_size(
     minimum_change: Decimal,
     open_positions: int,
     maximum_positions: int,
+    minimum_batch: int = BOT_MIN_ENTRY_BATCH,
 ) -> int:
-    """Fill every free slot up to 5 so the bot never sits on a single lonely leg."""
-    slots = max(0, min(maximum_positions, 5) - open_positions)
+    """Open 3-5 legs on a fresh signal; fill any remaining slots while already in."""
+    del change, minimum_change  # Direction is decided by the caller before sizing the basket.
+    maximum_positions = min(max(maximum_positions, 1), 5)
+    slots = max(0, maximum_positions - open_positions)
     if slots == 0:
         return 0
     if open_positions > 0:
         return slots
-    if abs(change) <= minimum_change:
-        return 0
-    return slots
+    floor = min(max(minimum_batch, 1), slots)
+    return random.randint(floor, slots)
 
 
 def position_exit_reason(
@@ -215,7 +218,12 @@ def position_exit_reason(
     opened_at: datetime,
     now: datetime,
     max_duration: timedelta,
+    min_duration: timedelta | None = None,
 ) -> str | None:
+    held_for = as_naive_utc(now) - as_naive_utc(opened_at)
+    minimum_hold = min_duration or timedelta(0)
+    if held_for < minimum_hold:
+        return None
     exit_price = bid if direction == "BUY" else ask
     if stop_loss is not None and (
         (direction == "BUY" and exit_price <= stop_loss)
@@ -227,7 +235,6 @@ def position_exit_reason(
         or (direction == "SELL" and exit_price <= take_profit)
     ):
         return "take_profit"
-    held_for = as_naive_utc(now) - as_naive_utc(opened_at)
     hard_cap = timedelta(seconds=BOT_ABSOLUTE_MAX_HOLD_SECONDS)
     if held_for >= min(max_duration, hard_cap):
         return "timeout"

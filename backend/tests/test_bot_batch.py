@@ -62,6 +62,7 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
 
         monkeypatch.setattr(main, "quote", normal_quote)
         monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("500.00"))
+        monkeypatch.setattr(main, "entry_batch_size", lambda *args, **kwargs: 5)
         expected_volumes = [
             Decimal(volume) for volume in ("0.01", "0.02", "0.03", "0.04", "0.05")
         ]
@@ -101,6 +102,9 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
         ).all():
             # Force nearby take-profits so the trend-exit cycle credits the target path.
             position.take_profit = position.entry_price + Decimal("0.50")
+            position.opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+                seconds=main.BOT_MIN_HOLD_SECONDS + 1
+            )
         db.commit()
         db.close()
 

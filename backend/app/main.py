@@ -49,11 +49,13 @@ BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "1"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
 BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "3"))
 BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "20"))
-BOT_MIN_HOLD_SECONDS = int(os.getenv("BOT_MIN_HOLD_SECONDS", "3"))
-BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "8"))
+BOT_MIN_HOLD_SECONDS = int(os.getenv("BOT_MIN_HOLD_SECONDS", "25"))
+BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "45"))
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.03"))
 if BOT_MIN_HOLD_SECONDS < 1 or BOT_MAX_HOLD_SECONDS < BOT_MIN_HOLD_SECONDS:
     raise ValueError("Bot hold duration configuration must be a positive, ordered range")
+if BOT_MAX_HOLD_SECONDS > 45:
+    raise ValueError("Bot hold duration cannot exceed 45 seconds")
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
@@ -491,6 +493,8 @@ def process_bot_cycle() -> None:
             for position in open_positions:
                 if position.execution_source != "BOT":
                     continue
+                min_hold = timedelta(seconds=BOT_MIN_HOLD_SECONDS)
+                held_for = now - as_naive_utc(position.opened_at)
                 reason = position_exit_reason(
                     position.direction,
                     bid,
@@ -504,8 +508,10 @@ def process_bot_cycle() -> None:
                         BOT_MIN_HOLD_SECONDS,
                         BOT_MAX_HOLD_SECONDS,
                     )),
+                    min_duration=min_hold,
                 )
-                if reason is None:
+                # Keep multi-leg baskets on the chart for the full 25s floor.
+                if reason is None and held_for >= min_hold:
                     reason = trend_position_exit_reason(
                         position.direction,
                         bid,

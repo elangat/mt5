@@ -20,9 +20,9 @@ services:
       - key: BOT_MAX_IDLE_SECONDS
         value: "20"
       - key: BOT_MIN_HOLD_SECONDS
-        value: "3"
+        value: "25"
       - key: BOT_MAX_HOLD_SECONDS
-        value: "8"
+        value: "45"
       - key: DEMO_TICK_INTERVAL_SECONDS
         value: "0.05"
       - key: BOT_TICK_INTERVAL_SECONDS

@@ -18,17 +18,17 @@ from app.trading_bot import (
 
 
 def test_bot_hold_duration_is_stable_per_position_and_within_requested_range():
-    durations = [bot_hold_duration_seconds(position_id, 3, 8) for position_id in range(1, 101)]
+    durations = [bot_hold_duration_seconds(position_id, 25, 45) for position_id in range(1, 101)]
 
-    assert all(3 <= duration <= 8 for duration in durations)
-    assert max(durations) <= 30
+    assert all(25 <= duration <= 45 for duration in durations)
+    assert max(durations) <= 45
     assert len(set(durations)) > 1
-    assert bot_hold_duration_seconds(42, 3, 8) == bot_hold_duration_seconds(42, 3, 8)
-    assert max(bot_hold_duration_seconds(position_id, 1, 60) for position_id in range(1, 40)) <= 30
+    assert bot_hold_duration_seconds(42, 25, 45) == bot_hold_duration_seconds(42, 25, 45)
+    assert max(bot_hold_duration_seconds(position_id, 25, 60) for position_id in range(1, 40)) <= 45
 
 
 def test_position_timeout_handles_timezone_aware_opened_at():
-    opened_at = datetime.now(timezone.utc) - timedelta(seconds=31)
+    opened_at = datetime.now(timezone.utc) - timedelta(seconds=40)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     assert position_exit_reason(
         "BUY",
@@ -38,8 +38,25 @@ def test_position_timeout_handles_timezone_aware_opened_at():
         Decimal("200"),
         opened_at,
         now,
-        timedelta(seconds=8),
+        timedelta(seconds=30),
+        min_duration=timedelta(seconds=25),
     ) == "timeout"
+
+
+def test_position_exits_are_blocked_before_minimum_hold():
+    opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    assert position_exit_reason(
+        "BUY",
+        Decimal("120"),
+        Decimal("120.2"),
+        Decimal("90"),
+        Decimal("100"),
+        opened_at,
+        now,
+        timedelta(seconds=30),
+        min_duration=timedelta(seconds=25),
+    ) is None
 
 
 def test_momentum_signal_waits_until_it_has_enough_ticks():
@@ -167,16 +184,16 @@ def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_cappe
     assert next_scale_volume(base, [Decimal("0.05")], Decimal("0.05")) is None
 
 
-def test_entry_batch_fills_all_free_slots_up_to_five():
+def test_entry_batch_opens_three_to_five_legs_on_fresh_entry():
     threshold = Decimal("0.05")
+    fresh_sizes = {entry_batch_size(Decimal("0.01"), threshold, 0, 5) for _ in range(40)}
 
-    assert entry_batch_size(Decimal("0.08"), threshold, 0, 5) == 5
-    assert entry_batch_size(Decimal("0.12"), threshold, 0, 5) == 5
+    assert fresh_sizes <= {3, 4, 5}
+    assert fresh_sizes & {3, 4, 5}
     assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 4
     assert entry_batch_size(Decimal("0.01"), threshold, 2, 5) == 3
     assert entry_batch_size(Decimal("0.12"), threshold, 4, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 5, 5) == 0
-    assert entry_batch_size(Decimal("0.04"), threshold, 0, 5) == 0
 
 
 def test_buy_stop_uses_bid_and_sell_target_uses_ask():
