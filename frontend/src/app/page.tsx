@@ -465,7 +465,7 @@ function ExnessLogo({ size = 44 }: { size?: number }) {
       alt="Exness"
       width={size}
       height={size}
-      className="rounded-[10px] object-cover"
+      className="bg-transparent object-contain"
       style={{ width: size, height: size }}
       draggable={false}
     />
