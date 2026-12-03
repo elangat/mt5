@@ -694,6 +694,7 @@ export default function Home() {
   const [quoteDirection, setQuoteDirection] = useState<"up" | "down" | "flat">("flat");
   const previousMid = useRef(Number(quote.mid));
   const previousQuoteMids = useRef<Record<string, number>>({});
+  const lastTickTones = useRef<Record<string, "up" | "down">>({});
   const [quoteTickTones, setQuoteTickTones] = useState<Record<string, "up" | "down" | "flat">>({});
   const quoteSocketRef = useRef<WebSocket | null>(null);
   const refreshFailureLogged = useRef(false);
@@ -704,14 +705,23 @@ export default function Home() {
       console.warn("Ignoring an invalid market quote.");
       return;
     }
-    setQuoteDirection(nextMid > previousMid.current ? "up" : nextMid < previousMid.current ? "down" : "flat");
+    // Hold the last up/down so Sell/Buy buttons flash with the tick, not with day change %.
+    setQuoteDirection((previous) => {
+      if (nextMid > previousMid.current) return "up";
+      if (nextMid < previousMid.current) return "down";
+      return previous === "flat" ? "up" : previous;
+    });
     previousMid.current = nextMid;
     setQuote(nextQuote);
     if (Array.isArray(nextQuote.quotes) && nextQuote.quotes.length > 0) {
       const tones: Record<string, "up" | "down" | "flat"> = {};
       for (const item of nextQuote.quotes) {
         const mid = Number(item.mid);
-        tones[item.symbol] = quoteTickTone(previousQuoteMids.current[item.symbol], mid);
+        const tone = quoteTickTone(previousQuoteMids.current[item.symbol], mid);
+        if (tone === "up" || tone === "down") {
+          lastTickTones.current[item.symbol] = tone;
+        }
+        tones[item.symbol] = lastTickTones.current[item.symbol] || "up";
         previousQuoteMids.current[item.symbol] = mid;
       }
       setQuoteTickTones(tones);
@@ -1067,11 +1077,12 @@ export default function Home() {
         history: chartWatch.history,
         timestamp: chartWatch.timestamp,
       };
-  const chartTone: "up" | "down" | "flat" = Number(chartWatch?.changePercent || 0) > 0
-    ? "up"
-    : Number(chartWatch?.changePercent || 0) < 0
-      ? "down"
-      : quoteDirection;
+  // Button/header tone must follow the latest tick (ms), not the slower day-change %.
+  const chartTone: "up" | "down" | "flat" = (
+    chartSymbol === "XAUUSD"
+      ? quoteDirection
+      : quoteTickTones[chartSymbol] || quoteDirection
+  );
   const marketButtonColor = chartTone === "down" ? "bg-[#e05b61]" : "bg-[#3482e6]";
   const pendingPriceIsValid = pendingDirection === "BUY"
     ? Number(pendingLimitPrice) < Number(quote.ask)
@@ -1357,7 +1368,7 @@ export default function Home() {
             <button
               aria-label={`Instant Sell at ${Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("SELL"); }}
-              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-left leading-tight transition-colors duration-200`}
+              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-left leading-tight`}
             >
               <span className="text-[11px]">SELL</span>
               <strong className="text-[20px] tabular-nums">{Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}</strong>
@@ -1370,7 +1381,7 @@ export default function Home() {
             <button
               aria-label={`Instant Buy at ${Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("BUY"); }}
-              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-right leading-tight transition-colors duration-200`}
+              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-right leading-tight`}
             >
               <span className="text-[11px]">BUY</span>
               <strong className="text-[20px] tabular-nums">{Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}</strong>
