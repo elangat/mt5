@@ -99,8 +99,8 @@ type Position = {
 };
 const CONTRACT_SIZE = 100;
 const MARGIN_RATE = 0.01;
-const BOT_PROFIT_MULTIPLIER = 5;
-const BOT_LOSS_MULTIPLIER = 0.5;
+const BOT_PROFIT_MULTIPLIER = 12;
+const BOT_LOSS_MULTIPLIER = 0.2;
 const BROKER = {
   name: "nextgen",
   company: "Exness (KE) Limited",
@@ -900,6 +900,51 @@ export default function Home() {
   }, [applyQuote]);
 
   useEffect(() => {
+    if (!token) return;
+    let stopped = false;
+    let reconnectTimer: number | undefined;
+    let socket: WebSocket | null = null;
+
+    async function connectAccountEvents() {
+      try {
+        const response = await authenticatedFetch("/api/account/events-ticket", { method: "POST" });
+        if (!response.ok) {
+          if (response.status === 401) invalidateSession(token);
+          throw new Error(`Account event authorization failed (${response.status}).`);
+        }
+        const result: { ticket: string } = await response.json();
+        if (stopped) return;
+        const eventsSocket = new WebSocket(
+          `${API.replace(/^http/, "ws")}/ws/account?ticket=${encodeURIComponent(result.ticket)}`,
+        );
+        socket = eventsSocket;
+        eventsSocket.onmessage = (event) => {
+          try {
+            const message = JSON.parse(event.data) as { type?: string };
+            if (message.type === "account_updated") void refresh();
+          } catch (reason) {
+            console.warn("Could not read the account synchronization event.", reason);
+          }
+        };
+        eventsSocket.onclose = () => {
+          if (!stopped) reconnectTimer = window.setTimeout(connectAccountEvents, 1800);
+        };
+        eventsSocket.onerror = () => eventsSocket.close();
+      } catch (reason) {
+        console.warn("Account event stream unavailable; dashboard polling remains active.", reason);
+        if (!stopped) reconnectTimer = window.setTimeout(connectAccountEvents, 4000);
+      }
+    }
+
+    void connectAccountEvents();
+    return () => {
+      stopped = true;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      socket?.close();
+    };
+  }, [authenticatedFetch, invalidateSession, refresh, token]);
+
+  useEffect(() => {
     let cancelled = false;
     async function ensureSession() {
       let saved = localStorage.getItem("aurum_token");
@@ -945,8 +990,8 @@ export default function Home() {
   useEffect(() => {
     const poll = () => { void refresh(); };
     const initialPoll = window.setTimeout(poll, 0);
-    // Fast poll while trades are open so multi-leg bot scale-ins appear on every stack.
-    const timer = window.setInterval(poll, positions.length > 0 ? 120 : 700);
+    // Keep polling hot so first bot entries appear instantly after open.
+    const timer = window.setInterval(poll, positions.length > 0 ? 100 : 150);
     return () => {
       window.clearTimeout(initialPoll);
       window.clearInterval(timer);

@@ -11,14 +11,16 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: ALLOW_PUBLIC_REGISTRATION
+        value: "false"
       - key: CORS_ORIGINS
         value: http://localhost:3000,https://localhost,capacitor://localhost
       - key: BOT_ADD_COOLDOWN_SECONDS
         value: "0"
       - key: BOT_COOLDOWN_SECONDS
-        value: "1"
+        value: "0"
       - key: BOT_MAX_IDLE_SECONDS
-        value: "6"
+        value: "0"
       - key: BOT_MIN_HOLD_SECONDS
         value: "2"
       - key: BOT_MAX_HOLD_SECONDS
@@ -26,7 +28,7 @@ services:
       - key: DEMO_TICK_INTERVAL_SECONDS
         value: "0.04"
       - key: BOT_TICK_INTERVAL_SECONDS
-        value: "0.12"
+        value: "0.05"
       - key: BOT_SCALE_PRICE_STEP
         value: "0.02"
       - key: BOT_VOLUME

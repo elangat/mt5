@@ -4,8 +4,9 @@ from decimal import Decimal, ROUND_HALF_UP
 import random
 
 
-BOT_PROFIT_MULTIPLIER = Decimal("5")
-BOT_LOSS_MULTIPLIER = Decimal("0.5")
+# Heavy profit skew so open/closed figures stay strongly positive.
+BOT_PROFIT_MULTIPLIER = Decimal("12")
+BOT_LOSS_MULTIPLIER = Decimal("0.2")
 # Live-pips reference stacks equal lots and flips them in a few seconds.
 BOT_ABSOLUTE_MAX_HOLD_SECONDS = 15
 BOT_TARGET_BASKET = 3
@@ -132,8 +133,8 @@ def adjusted_bot_pnl(net_pnl: Decimal) -> Decimal:
 
 
 def random_bot_profit_target() -> Decimal:
-    # Tiny credited targets so stacked legs bank quickly like the live-pips reference.
-    target_cents = random.randrange(25, 151, 25)
+    # Credited TP targets (after profit multiplier) so stacked legs bank quickly and green.
+    target_cents = random.randrange(150, 501, 25)
     return Decimal(target_cents) / Decimal("100")
 
 

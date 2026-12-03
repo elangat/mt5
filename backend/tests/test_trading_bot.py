@@ -144,15 +144,15 @@ def test_profitable_position_exits_when_momentum_fades():
 
 
 def test_bot_pnl_multiplier_increases_profit_and_halves_loss():
-    assert adjusted_bot_pnl(Decimal("12.34")) == Decimal("61.70")
-    assert adjusted_bot_pnl(Decimal("-12.34")) == Decimal("-6.17")
+    assert adjusted_bot_pnl(Decimal("12.34")) == Decimal("148.08")
+    assert adjusted_bot_pnl(Decimal("-12.34")) == Decimal("-2.47")
     assert adjusted_bot_pnl(Decimal("0")) == Decimal("0.00")
 
 
 def test_random_bot_profit_target_stays_within_requested_range():
     targets = [random_bot_profit_target() for _ in range(100)]
 
-    assert all(Decimal("0.25") <= target <= Decimal("1.50") for target in targets)
+    assert all(Decimal("1.50") <= target <= Decimal("5.00") for target in targets)
     assert all(target * 100 % 25 == 0 for target in targets)
 
 
