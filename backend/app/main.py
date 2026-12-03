@@ -58,7 +58,7 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v4-profit-skew"
+BOT_LOGIC_VERSION = "live-pips-instant-v5-demo-auth"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
@@ -563,7 +563,7 @@ def ensure_bot_instances() -> None:
 def backfill_ledger_opening_balances() -> None:
     db = db_session()
     try:
-        accounts = db.query(TradingAccount).with_for_update().all()
+        accounts = db.query(TradingAccount).all()
         for account in accounts:
             opening = db.query(LedgerEntry).filter(
                 LedgerEntry.account_id == account.id,
@@ -597,9 +597,10 @@ def hard_reset_open_positions(*, account_id: int | None = None) -> dict:
     accounts_reset = 0
     notify_after_commit: set[int] = set()
     try:
-        accounts = db.query(TradingAccount).with_for_update().all()
+        accounts_query = db.query(TradingAccount)
         if account_id is not None:
-            accounts = [account for account in accounts if account.id == account_id]
+            accounts_query = accounts_query.filter(TradingAccount.id == account_id)
+        accounts = accounts_query.all()
         for account in accounts:
             bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).first()
             open_positions = db.query(Position).filter(
@@ -649,9 +650,7 @@ def process_bot_cycle() -> None:
     try:
         instances = db.query(BotInstance).all()
         for bot in instances:
-            account = db.query(TradingAccount).filter(
-                TradingAccount.id == bot.account_id,
-            ).with_for_update().first()
+            account = db.get(TradingAccount, bot.account_id)
             if account is None:
                 continue
             open_positions = db.query(Position).filter(
@@ -959,6 +958,60 @@ def health():
     }
 
 
+def _create_paper_account(*, email: str, password: str, name: str) -> dict:
+    db = db_session()
+    try:
+        existing = db.query(User).filter(User.email == email.lower()).first()
+        if existing is not None:
+            account = db.query(TradingAccount).filter(TradingAccount.user_id == existing.id).one()
+            bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).first()
+            if bot is None:
+                db.add(BotInstance(account_id=account.id, enabled=True))
+            else:
+                bot.enabled = True
+                bot.cooldown_until = None
+            db.commit()
+            return {"access_token": create_token(existing.id), "token_type": "bearer"}
+
+        user = User(
+            email=email.lower(),
+            password_hash=password_hash(password),
+            name=name,
+            role="user",
+        )
+        db.add(user)
+        db.flush()
+        account = TradingAccount(user_id=user.id, balance=Decimal("10000"), realized_pnl=Decimal("0"))
+        db.add(account)
+        db.flush()
+        db.add(BotInstance(account_id=account.id, enabled=True))
+        db.add(LedgerEntry(
+            account_id=account.id,
+            transaction_type="SIMULATED OPENING BALANCE",
+            amount=account.balance,
+            balance_after=account.balance,
+            idempotency_key=f"opening-balance-{account.id}",
+        ))
+        db.commit()
+        return {"access_token": create_token(user.id), "token_type": "bearer"}
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+@app.post("/api/auth/demo")
+def demo_session():
+    """Always-on paper demo login so the mobile/web app can trade without manual signup."""
+    stamp = uuid4().hex[:10]
+    return _create_paper_account(
+        email=f"demo{stamp}@aurum.local",
+        password="Demo123!",
+        name="Demo Trader",
+    )
+
+
 @app.post("/api/auth/register")
 def register(request: AuthRequest):
     if os.getenv("ALLOW_PUBLIC_REGISTRATION", "true").lower() not in {"1", "true", "yes"}:
@@ -967,29 +1020,12 @@ def register(request: AuthRequest):
     if db.query(User).filter(User.email == request.email.lower()).first():
         db.close()
         raise HTTPException(status_code=409, detail="Email already registered")
-    user = User(
-        email=request.email.lower(),
-        password_hash=password_hash(request.password),
-        name=request.name,
-        role="user",
-    )
-    db.add(user)
-    db.flush()
-    account = TradingAccount(user_id=user.id, balance=Decimal("10000"), realized_pnl=Decimal("0"))
-    db.add(account)
-    db.flush()
-    db.add(BotInstance(account_id=account.id, enabled=True))
-    db.add(LedgerEntry(
-        account_id=account.id,
-        transaction_type="SIMULATED OPENING BALANCE",
-        amount=account.balance,
-        balance_after=account.balance,
-        idempotency_key=f"opening-balance-{account.id}",
-    ))
-    db.commit()
-    user_id = user.id
     db.close()
-    return {"access_token": create_token(user_id), "token_type": "bearer"}
+    return _create_paper_account(
+        email=request.email,
+        password=request.password,
+        name=request.name,
+    )
 
 
 @app.post("/api/auth/login")

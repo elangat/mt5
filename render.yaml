@@ -12,7 +12,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: ALLOW_PUBLIC_REGISTRATION
-        value: "false"
+        value: "true"
       - key: CORS_ORIGINS
         value: http://localhost:3000,https://localhost,capacitor://localhost
       - key: BOT_ADD_COOLDOWN_SECONDS

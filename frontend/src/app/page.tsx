@@ -960,16 +960,10 @@ export default function Home() {
         }
       }
       if (!saved) {
-        const response = await fetch(`${API}/api/auth/register`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: `demo${Date.now()}@aurum.local`,
-            password: "Demo123!",
-            name: "Demo Trader",
-          }),
-        });
-        if (!response.ok) throw new Error(`Demo account registration failed (${response.status}).`);
+        const response = await fetch(`${API}/api/auth/demo`, { method: "POST" });
+        if (!response.ok) {
+          throw new Error(`Demo account login failed (${response.status}).`);
+        }
         const result: { access_token: string } = await response.json();
         saved = result.access_token;
       }
@@ -981,7 +975,10 @@ export default function Home() {
     }
     if (!token) {
       ensureSession().catch((reason) => {
-        if (!cancelled) console.warn("Could not initialize the demo account.", reason);
+        if (!cancelled) {
+          console.warn("Could not initialize the demo account.", reason);
+          setError(reason instanceof Error ? reason.message : "Unable to start the demo trading session.");
+        }
       });
     }
     return () => { cancelled = true; };
