@@ -195,13 +195,15 @@ def entry_batch_size(
     open_positions: int,
     maximum_positions: int,
 ) -> int:
-    """Start with one trade, then fill remaining slots (up to 5) once the basket is profitable."""
-    if abs(change) <= minimum_change:
-        return 0
+    """Fill every free slot up to 5 so the bot never sits on a single lonely leg."""
     slots = max(0, min(maximum_positions, 5) - open_positions)
     if slots == 0:
         return 0
-    return 1 if open_positions == 0 else slots
+    if open_positions > 0:
+        return slots
+    if abs(change) <= minimum_change:
+        return 0
+    return slots
 
 
 def position_exit_reason(

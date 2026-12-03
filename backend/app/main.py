@@ -570,7 +570,15 @@ def process_bot_cycle() -> None:
                 continue
             price_change = momentum_change(prices)
             direction = confirmed_direction
-            if direction is None and not open_positions:
+            if open_positions:
+                # Keep scaling the live basket even if the strict trend filter flickers off.
+                basket_direction = open_positions[0].direction
+                if direction is None:
+                    direction = basket_direction
+                elif direction != basket_direction:
+                    bot.status_message = "Waiting: existing bot positions have opposite direction"
+                    continue
+            elif direction is None:
                 # Escalate entry aggression before the 20s idle cap.
                 if idle_for >= BOT_MAX_IDLE_SECONDS:
                     direction = momentum_signal(prices) or (
@@ -587,20 +595,6 @@ def process_bot_cycle() -> None:
             if open_positions and last_trade_at and now - last_trade_at < timedelta(seconds=BOT_ADD_COOLDOWN_SECONDS):
                 bot.status_message = "Waiting: add-on cooldown"
                 continue
-            if open_positions and sum(
-                (
-                    position_mark_to_market(
-                        position,
-                        bid,
-                        ask,
-                        include_exit_slippage=False,
-                    )
-                    for position in open_positions
-                ),
-                Decimal("0"),
-            ) <= 0:
-                bot.status_message = "Waiting: open bot positions must be profitable before scaling in"
-                continue
 
             execution = ask + SLIPPAGE if direction == "BUY" else bid - SLIPPAGE
             batch_size = entry_batch_size(
@@ -609,7 +603,17 @@ def process_bot_cycle() -> None:
                 len(open_positions),
                 BOT_MAX_OPEN_POSITIONS,
             )
-            risk_budget = money_value(account.balance * BOT_DAILY_LOSS_PERCENT)
+            # Risk budget is for daily loss protection sizing, but must still allow a full 5-leg basket.
+            risk_budget = max(
+                money_value(account.balance * BOT_DAILY_LOSS_PERCENT),
+                money_value(
+                    (BOT_STOP_DISTANCE + SLIPPAGE)
+                    * sum((BOT_VOLUME * index for index in range(1, BOT_MAX_OPEN_POSITIONS + 1)), Decimal("0"))
+                    * CONTRACT_SIZE
+                    + COMMISSION_PER_LOT
+                    * sum((BOT_VOLUME * index for index in range(1, BOT_MAX_OPEN_POSITIONS + 1)), Decimal("0"))
+                ),
+            )
             current_risk = sum((position_stop_risk(position) for position in open_positions), Decimal("0"))
             current_margin = sum(
                 (position.volume * CONTRACT_SIZE * mid_price * MARGIN_RATE for position in open_positions),

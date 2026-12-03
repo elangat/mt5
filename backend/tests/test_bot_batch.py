@@ -61,57 +61,21 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
         db.close()
 
         monkeypatch.setattr(main, "quote", normal_quote)
-        main.process_bot_cycle()
-        db = test_sessions()
-        positions = db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).order_by(Position.id).all()
-        assert len(positions) == 1
-        assert {position.direction for position in positions} == {"BUY"}
-        assert [position.volume for position in positions] == [Decimal("0.01")]
-        db.close()
-
-        db = test_sessions()
-        bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
-        bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-            seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
-        )
-        db.commit()
-        db.close()
-        main.process_bot_cycle()
-        db = test_sessions()
-        assert db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).count() == 1
-        db.close()
-
         monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("500.00"))
         expected_volumes = [
             Decimal(volume) for volume in ("0.01", "0.02", "0.03", "0.04", "0.05")
         ]
-        main.mid_price = Decimal("3574.50")
-        set_rising_prices(main.mid_price)
-        db = test_sessions()
-        bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
-        bot.cooldown_until = None
-        bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-            seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
-        )
-        db.commit()
-        db.close()
-
         main.process_bot_cycle()
         db = test_sessions()
         positions = db.query(Position).filter(
             Position.account_id == account_id,
             Position.status == "OPEN",
         ).order_by(Position.id).all()
-        db.close()
         assert len(positions) == 5
+        assert {position.direction for position in positions} == {"BUY"}
         assert [position.volume for position in positions] == expected_volumes
         assert len({position.entry_price for position in positions}) == 5
+        db.close()
 
         db = test_sessions()
         bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
