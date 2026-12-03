@@ -14,7 +14,9 @@ services:
       - key: ALLOW_PUBLIC_REGISTRATION
         value: "true"
       - key: CORS_ORIGINS
-        value: http://localhost:3000,https://localhost,capacitor://localhost
+        value: http://localhost:3000,https://localhost,capacitor://localhost,https://mt5-web-1edu.onrender.com
+      - key: CORS_ORIGIN_REGEX
+        value: https://.*\.onrender\.com|http://localhost:\d+|https://localhost|capacitor://localhost
       - key: BOT_ADD_COOLDOWN_SECONDS
         value: "0"
       - key: BOT_COOLDOWN_SECONDS
@@ -28,7 +30,7 @@ services:
       - key: DEMO_TICK_INTERVAL_SECONDS
         value: "0.04"
       - key: BOT_TICK_INTERVAL_SECONDS
-        value: "0.05"
+        value: "0.20"
       - key: BOT_SCALE_PRICE_STEP
         value: "0.02"
       - key: BOT_VOLUME

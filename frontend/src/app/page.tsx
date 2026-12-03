@@ -960,12 +960,23 @@ export default function Home() {
         }
       }
       if (!saved) {
-        const response = await fetch(`${API}/api/auth/demo`, { method: "POST" });
-        if (!response.ok) {
-          throw new Error(`Demo account login failed (${response.status}).`);
+        let lastError: Error | null = null;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          try {
+            const response = await fetch(`${API}/api/auth/demo`, { method: "POST" });
+            if (!response.ok) {
+              throw new Error(`Demo account login failed (${response.status}).`);
+            }
+            const result: { access_token: string } = await response.json();
+            saved = result.access_token;
+            lastError = null;
+            break;
+          } catch (reason) {
+            lastError = reason instanceof Error ? reason : new Error("Demo login failed.");
+            await new Promise((resolve) => window.setTimeout(resolve, 800 * (attempt + 1)));
+          }
         }
-        const result: { access_token: string } = await response.json();
-        saved = result.access_token;
+        if (!saved && lastError) throw lastError;
       }
       if (!cancelled && saved) {
         localStorage.setItem("aurum_token", saved);

@@ -58,31 +58,39 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v5-demo-auth"
+BOT_LOGIC_VERSION = "live-pips-instant-v5-cors-web"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.04"))
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.05"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.20"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 quote_subscribers: list[asyncio.Queue] = []
 latest_quote_payload: dict | None = None
 account_event_subscribers: dict[int, set[asyncio.Queue]] = {}
 account_event_loop: asyncio.AbstractEventLoop | None = None
+# Accounts that recently opened the app — bot prioritizes these so web/mobile sessions get fills.
+active_trading_accounts: set[int] = set()
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:3000,https://localhost,capacitor://localhost",
+        "http://localhost:3000,https://localhost,capacitor://localhost,https://mt5-web-1edu.onrender.com",
     ).split(",")
     if origin.strip()
 ]
+# Cover Render preview/static hostnames even if CORS_ORIGINS env is stale.
+CORS_ORIGIN_REGEX = os.getenv(
+    "CORS_ORIGIN_REGEX",
+    r"https://.*\.onrender\.com|http://localhost:\d+|https://localhost|capacitor://localhost",
+)
 
 app = FastAPI(title="Meta Trader Ghost", version="0.1.0")
 logger = logging.getLogger("aurum.paper_bot")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -406,19 +414,20 @@ def notify_account_changed(account_id: int) -> None:
     loop.call_soon_threadsafe(publish)
 
 
-def account_event_signatures() -> dict[int, tuple[int, int, str]]:
+def account_event_signatures(account_ids: list[int]) -> dict[int, tuple[int, int, str]]:
+    if not account_ids:
+        return {}
     db = db_session()
     try:
-        account_ids = [row[0] for row in db.query(TradingAccount.id).all()]
         latest_ledger_ids = dict(db.query(
             LedgerEntry.account_id,
             func.max(LedgerEntry.id),
-        ).group_by(LedgerEntry.account_id).all())
+        ).filter(LedgerEntry.account_id.in_(account_ids)).group_by(LedgerEntry.account_id).all())
         position_rows = db.query(
             Position.account_id,
             func.max(Position.id),
             func.max(Position.closed_at),
-        ).group_by(Position.account_id).all()
+        ).filter(Position.account_id.in_(account_ids)).group_by(Position.account_id).all()
         latest_positions = {
             row[0]: (row[1] or 0, row[2].isoformat() if row[2] else "")
             for row in position_rows
@@ -435,12 +444,20 @@ def account_event_signatures() -> dict[int, tuple[int, int, str]]:
         db.close()
 
 
+def mark_account_active(account_id: int) -> None:
+    active_trading_accounts.add(account_id)
+
+
 async def account_event_worker() -> None:
-    previous = await asyncio.to_thread(account_event_signatures)
+    previous: dict[int, tuple[int, int, str]] = {}
     while True:
-        await asyncio.sleep(1)
+        await asyncio.sleep(2)
         try:
-            current = await asyncio.to_thread(account_event_signatures)
+            watched = sorted(account_event_subscribers.keys())
+            if not watched:
+                previous = {}
+                continue
+            current = await asyncio.to_thread(account_event_signatures, watched)
             for account_id, signature in current.items():
                 if account_id in previous and previous[account_id] != signature:
                     notify_account_changed(account_id)
@@ -648,7 +665,18 @@ def process_bot_cycle() -> None:
     db = db_session()
     notify_after_commit: set[int] = set()
     try:
-        instances = db.query(BotInstance).all()
+        open_account_ids = {
+            row[0]
+            for row in db.query(Position.account_id).filter(Position.status == "OPEN").distinct().all()
+        }
+        instances = db.query(BotInstance).filter(BotInstance.enabled.is_(True)).all()
+        # Prefer live app sessions and open baskets so the API stays responsive under many demo accounts.
+        priority_ids = open_account_ids | set(active_trading_accounts)
+        if priority_ids:
+            prioritized = [bot for bot in instances if bot.account_id in priority_ids]
+            newcomers = [bot for bot in instances if bot.last_trade_at is None]
+            instances = prioritized + [bot for bot in newcomers if bot not in prioritized]
+        instances = instances[:40]
         for bot in instances:
             account = db.get(TradingAccount, bot.account_id)
             if account is None:
@@ -971,6 +999,7 @@ def _create_paper_account(*, email: str, password: str, name: str) -> dict:
                 bot.enabled = True
                 bot.cooldown_until = None
             db.commit()
+            mark_account_active(account.id)
             return {"access_token": create_token(existing.id), "token_type": "bearer"}
 
         user = User(
@@ -993,6 +1022,7 @@ def _create_paper_account(*, email: str, password: str, name: str) -> dict:
             idempotency_key=f"opening-balance-{account.id}",
         ))
         db.commit()
+        mark_account_active(account.id)
         return {"access_token": create_token(user.id), "token_type": "bearer"}
     except Exception:
         db.rollback()
@@ -1093,6 +1123,7 @@ def account(authorization: str | None = Header(default=None)):
         "marginLevel": str(margin_level) if margin_level is not None else None,
         "openPositions": len(positions),
     }
+    mark_account_active(acct.id)
     db.close()
     return result
 
