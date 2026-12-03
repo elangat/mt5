@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   BarSeries,
   CandlestickSeries,
@@ -221,6 +222,18 @@ function ForexPrice({ value, digits, tone }: { value: string; digits: number; to
       <span className="text-[22px] leading-none">{parts.big}</span>
       {parts.tip ? <span className="mb-[7px] ml-[1px] text-[11px] leading-none">{parts.tip}</span> : null}
     </span>
+  );
+}
+
+/** MT5 chart market-button price: whole part smaller, tick decimals emphasized. */
+function MarketTickPrice({ value, digits = 2 }: { value: number | string; digits?: number }) {
+  const fixed = Number(value).toFixed(digits);
+  const [whole, fraction = ""] = fixed.split(".");
+  return (
+    <strong className="inline-flex items-baseline tabular-nums leading-none text-white">
+      <span className="text-[15px] font-semibold tracking-tight opacity-95">{whole}.</span>
+      <span className="text-[26px] font-bold tracking-tight">{fraction}</span>
+    </strong>
   );
 }
 
@@ -593,7 +606,8 @@ function MarketChart({
       timeScale: { borderColor: "#d5d5d5", timeVisible: true, secondsVisible: false },
       crosshair: { mode: 0 },
     });
-    const colors = { upColor: "#34a68b", downColor: "#e05b61" };
+    // Match the reference MT5 chart: teal bullish / coral bearish candles.
+    const colors = { upColor: "#2f9f8f", downColor: "#e87466" };
     const now = Math.floor(Date.now() / 1000 / interval) * interval;
     let price = Number(initialQuote.current.mid) - 5;
     const data: CandlestickData[] = [];
@@ -651,7 +665,7 @@ function MarketChart({
     }
     const bidLine = activeSeries.createPriceLine({
       price: Number(initialQuote.current.bid),
-      color: "#3e968b",
+      color: "#2f9f8f",
       lineWidth: 1,
       lineStyle: 2,
       axisLabelVisible: true,
@@ -659,7 +673,7 @@ function MarketChart({
     });
     const askLine = activeSeries.createPriceLine({
       price: Number(initialQuote.current.ask),
-      color: "#d85a61",
+      color: "#e87466",
       lineWidth: 1,
       lineStyle: 2,
       axisLabelVisible: true,
@@ -737,14 +751,14 @@ function MarketChart({
     candlestickRef.current?.update(candle);
     barRef.current?.update(candle);
     lineRef.current?.update({ time, value: price });
-    // Full MA redraw is expensive — refresh at most ~4x/sec so candles stay snappy.
+    // Keep MA lighter so the live candle never waits on a full redraw.
     const nowMs = Date.now();
-    if (movingAverageRef.current && nowMs - lastMaUpdateRef.current > 250) {
+    if (movingAverageRef.current && nowMs - lastMaUpdateRef.current > 400) {
       lastMaUpdateRef.current = nowMs;
       movingAverageRef.current.setData(movingAverageData(candles));
     }
     chartRef.current.timeScale().scrollToRealTime();
-  }, [quote.mid, quote.ask, quote.bid, quote.timestamp, timeframe]);
+  }, [quote, timeframe]);
 
   useEffect(() => {
     chartRef.current?.applyOptions({ crosshair: { mode: crosshairEnabled ? 0 : 2 } });
@@ -840,35 +854,39 @@ export default function Home() {
       return;
     }
     lastQuoteAtRef.current = Date.now();
-    // Flash Buy/Sell on every print: prefer mid, fall back to bid so identical mids still react.
+    // Flash Buy/Sell on every print (reference MT5): blue=uptick, red=downtick, both buttons together.
     let nextDirection: "up" | "down" | null = null;
     if (nextMid > previousMid.current || nextBid > previousBid.current) nextDirection = "up";
     else if (nextMid < previousMid.current || nextBid < previousBid.current) nextDirection = "down";
-    if (nextDirection) {
-      setQuoteDirection(nextDirection);
-      setTickFlash((count) => count + 1);
-      lastTickTones.current.XAUUSD = nextDirection;
-    }
     previousMid.current = nextMid;
     previousBid.current = nextBid;
-    setQuote(nextQuote);
+
+    const tones: Record<string, "up" | "down" | "flat"> = {};
     if (Array.isArray(nextQuote.quotes) && nextQuote.quotes.length > 0) {
-      const tones: Record<string, "up" | "down" | "flat"> = {};
       for (const item of nextQuote.quotes) {
         const mid = Number(item.mid);
         const tone = quoteTickTone(previousQuoteMids.current[item.symbol], mid);
         if (tone === "up" || tone === "down") {
           lastTickTones.current[item.symbol] = tone;
-          if (item.symbol === "XAUUSD") {
-            setQuoteDirection(tone);
-            setTickFlash((count) => count + 1);
-          }
+          if (item.symbol === "XAUUSD" && nextDirection == null) nextDirection = tone;
         }
         tones[item.symbol] = lastTickTones.current[item.symbol] || "up";
         previousQuoteMids.current[item.symbol] = mid;
       }
+    }
+
+    // Paint tick color synchronously so Buy/Sell flip in realtime with the feed.
+    if (nextDirection) {
+      lastTickTones.current.XAUUSD = nextDirection;
+      flushSync(() => {
+        setQuoteDirection(nextDirection);
+        setTickFlash((count) => count + 1);
+      });
+    }
+    setQuote(nextQuote);
+    if (Object.keys(tones).length > 0) {
       setQuoteTickTones(tones);
-      setWatchQuotes(nextQuote.quotes);
+      setWatchQuotes(nextQuote.quotes || []);
     }
   }, []);
 
@@ -1332,8 +1350,8 @@ export default function Home() {
         ? quoteTickTones[chartSymbol]
         : quoteDirection)
   );
-  // Both market buttons flash together: blue on upticks, red on downticks (Exness-style).
-  const marketButtonColor = chartTone === "down" ? "bg-[#e05b61]" : "bg-[#3482e6]";
+  // Both market buttons flash together: blue on upticks, red on downticks (reference MT5).
+  const marketButtonColor = chartTone === "down" ? "bg-[#f75c4a]" : "bg-[#2587ff]";
   const pendingPriceIsValid = pendingDirection === "BUY"
     ? Number(pendingLimitPrice) < Number(quote.ask)
     : Number(pendingLimitPrice) > Number(quote.bid);
@@ -1627,10 +1645,10 @@ export default function Home() {
             <button
               aria-label={`Instant Sell at ${Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("SELL"); }}
-              className={`flex flex-col justify-center px-2 text-left leading-tight text-white transition-colors duration-75 ${marketButtonColor}`}
+              className={`flex flex-col justify-center gap-0.5 px-2 py-1 text-left text-white ${marketButtonColor}`}
             >
-              <span className="text-[11px]">SELL</span>
-              <strong className="text-[20px] tabular-nums">{Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}</strong>
+              <span className="text-[11px] font-medium leading-none">SELL</span>
+              <MarketTickPrice value={chartQuote.bid} digits={chartWatch?.digits ?? 2} />
             </button>
             <div className="flex items-center justify-center gap-3 bg-white text-[#222]">
               <button aria-label="Decrease volume" onClick={() => setVolume((Math.max(0.01, Number(volume) - 0.01)).toFixed(2))} className="text-[22px] leading-none">⌄</button>
@@ -1640,10 +1658,10 @@ export default function Home() {
             <button
               aria-label={`Instant Buy at ${Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("BUY"); }}
-              className={`flex flex-col justify-center px-2 text-right leading-tight text-white transition-colors duration-75 ${marketButtonColor}`}
+              className={`flex flex-col items-end justify-center gap-0.5 px-2 py-1 text-right text-white ${marketButtonColor}`}
             >
-              <span className="text-[11px]">BUY</span>
-              <strong className="text-[20px] tabular-nums">{Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}</strong>
+              <span className="text-[11px] font-medium leading-none">BUY</span>
+              <MarketTickPrice value={chartQuote.ask} digits={chartWatch?.digits ?? 2} />
             </button>
           </div>
           <div className="relative">

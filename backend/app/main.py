@@ -68,8 +68,8 @@ BOT_LOGIC_VERSION = "live-pips-instant-v8.1-memory"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-# ~8-12 gold ticks/sec — fast enough for live counters, paced like a real book.
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.1"))
+# Match reference MT5 feel: dense gold prints so Buy/Sell colors flip in realtime.
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
 # Memory bot can tick faster — it no longer contends with Supabase on every cycle.
 BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.35"))
 PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.5"))
@@ -402,15 +402,16 @@ def tick_market_books() -> None:
         # Gold almost always prints at least one pip so 0.01-lot PnL decimals keep rolling.
         roll = random.random()
         if symbol == "XAUUSD":
-            if roll < 0.04:
+            # Almost every print moves so button colors and last candle keep flashing.
+            if roll < 0.03:
                 steps = 0
-            elif roll < 0.72:
+            elif roll < 0.70:
                 steps = 1
-            elif roll < 0.92:
+            elif roll < 0.90:
                 steps = 2
             else:
                 steps = 3
-            flip_chance = 0.055
+            flip_chance = 0.09
         else:
             if roll < 0.08:
                 steps = 0
