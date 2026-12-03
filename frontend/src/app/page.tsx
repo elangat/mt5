@@ -573,9 +573,12 @@ function MarketChart({
   const askLineRef = useRef<IPriceLine | null>(null);
   const bucketRef = useRef<number | null>(null);
   const candlesRef = useRef<CandlestickData[]>([]);
+  const lastMaUpdateRef = useRef(0);
+  const latestQuoteRef = useRef(quote);
 
   useEffect(() => {
     initialQuote.current = quote;
+    latestQuoteRef.current = quote;
   }, [quote]);
 
   useEffect(() => {
@@ -672,6 +675,7 @@ function MarketChart({
     askLineRef.current = askLine;
     movingAverageRef.current = movingAverage;
     bucketRef.current = now;
+    lastMaUpdateRef.current = 0;
 
     const resizeObserver = new ResizeObserver(() => {
       if (element.current) chart.applyOptions({ width: element.current.clientWidth, height: element.current.clientHeight });
@@ -695,18 +699,32 @@ function MarketChart({
     const currentTime = Math.floor(Date.now() / 1000 / interval) * interval;
     const time = currentTime as UTCTimestamp;
     const price = Number(quote.mid);
+    const bid = Number(quote.bid);
+    const ask = Number(quote.ask);
     if (!chartRef.current || !Number.isFinite(price)) return;
-    bidLineRef.current?.applyOptions({ price: Number(quote.bid) });
-    askLineRef.current?.applyOptions({ price: Number(quote.ask) });
+    bidLineRef.current?.applyOptions({ price: bid });
+    askLineRef.current?.applyOptions({ price: ask });
     const candles = candlesRef.current;
     const last = candles[candles.length - 1];
     let candle: CandlestickData;
-    if (bucketRef.current !== currentTime) {
+    if (!last || bucketRef.current !== currentTime || Number(last.time) !== currentTime) {
+      // Start/replace the live bucket immediately so candles never stall behind ticks.
+      const open = last && Number(last.time) === currentTime ? last.open : price;
       bucketRef.current = currentTime;
-      candle = { time, open: price, high: price, low: price, close: price };
-      candles.push(candle);
-      if (candles.length > 120) candles.shift();
-    } else if (last && last.time === time) {
+      candle = {
+        time,
+        open,
+        high: Math.max(open, price),
+        low: Math.min(open, price),
+        close: price,
+      };
+      if (last && Number(last.time) === currentTime) {
+        candles[candles.length - 1] = candle;
+      } else {
+        candles.push(candle);
+        if (candles.length > 120) candles.shift();
+      }
+    } else {
       candle = {
         time,
         open: last.open,
@@ -715,14 +733,18 @@ function MarketChart({
         close: price,
       };
       candles[candles.length - 1] = candle;
-    } else {
-      return;
     }
     candlestickRef.current?.update(candle);
     barRef.current?.update(candle);
     lineRef.current?.update({ time, value: price });
-    movingAverageRef.current?.setData(movingAverageData(candles));
-  }, [quote.mid, quote.ask, quote.bid, timeframe]);
+    // Full MA redraw is expensive — refresh at most ~4x/sec so candles stay snappy.
+    const nowMs = Date.now();
+    if (movingAverageRef.current && nowMs - lastMaUpdateRef.current > 250) {
+      lastMaUpdateRef.current = nowMs;
+      movingAverageRef.current.setData(movingAverageData(candles));
+    }
+    chartRef.current.timeScale().scrollToRealTime();
+  }, [quote.mid, quote.ask, quote.bid, quote.timestamp, timeframe]);
 
   useEffect(() => {
     chartRef.current?.applyOptions({ crosshair: { mode: crosshairEnabled ? 0 : 2 } });
@@ -798,8 +820,10 @@ export default function Home() {
   const [pendingLimitPrice, setPendingLimitPrice] = useState("3572.50");
   const [pendingOrderError, setPendingOrderError] = useState("");
   const [error, setError] = useState("");
-  const [quoteDirection, setQuoteDirection] = useState<"up" | "down" | "flat">("flat");
+  const [quoteDirection, setQuoteDirection] = useState<"up" | "down">("up");
+  const [tickFlash, setTickFlash] = useState(0);
   const previousMid = useRef(Number(quote.mid));
+  const previousBid = useRef(Number(quote.bid));
   const previousQuoteMids = useRef<Record<string, number>>({});
   const lastTickTones = useRef<Record<string, "up" | "down">>({});
   const [quoteTickTones, setQuoteTickTones] = useState<Record<string, "up" | "down" | "flat">>({});
@@ -809,18 +833,24 @@ export default function Home() {
 
   const applyQuote = useCallback((nextQuote: Quote) => {
     const nextMid = Number(nextQuote.mid);
-    if (![nextMid, Number(nextQuote.bid), Number(nextQuote.ask)].every(Number.isFinite)) {
+    const nextBid = Number(nextQuote.bid);
+    const nextAsk = Number(nextQuote.ask);
+    if (![nextMid, nextBid, nextAsk].every(Number.isFinite)) {
       console.warn("Ignoring an invalid market quote.");
       return;
     }
     lastQuoteAtRef.current = Date.now();
-    // Hold the last up/down so Sell/Buy buttons flash with the tick, not with day change %.
-    setQuoteDirection((previous) => {
-      if (nextMid > previousMid.current) return "up";
-      if (nextMid < previousMid.current) return "down";
-      return previous === "flat" ? "up" : previous;
-    });
+    // Flash Buy/Sell on every print: prefer mid, fall back to bid so identical mids still react.
+    let nextDirection: "up" | "down" | null = null;
+    if (nextMid > previousMid.current || nextBid > previousBid.current) nextDirection = "up";
+    else if (nextMid < previousMid.current || nextBid < previousBid.current) nextDirection = "down";
+    if (nextDirection) {
+      setQuoteDirection(nextDirection);
+      setTickFlash((count) => count + 1);
+      lastTickTones.current.XAUUSD = nextDirection;
+    }
     previousMid.current = nextMid;
+    previousBid.current = nextBid;
     setQuote(nextQuote);
     if (Array.isArray(nextQuote.quotes) && nextQuote.quotes.length > 0) {
       const tones: Record<string, "up" | "down" | "flat"> = {};
@@ -829,6 +859,10 @@ export default function Home() {
         const tone = quoteTickTone(previousQuoteMids.current[item.symbol], mid);
         if (tone === "up" || tone === "down") {
           lastTickTones.current[item.symbol] = tone;
+          if (item.symbol === "XAUUSD") {
+            setQuoteDirection(tone);
+            setTickFlash((count) => count + 1);
+          }
         }
         tones[item.symbol] = lastTickTones.current[item.symbol] || "up";
         previousQuoteMids.current[item.symbol] = mid;
@@ -1291,11 +1325,14 @@ export default function Home() {
         timestamp: chartWatch.timestamp,
       };
   // Button/header tone must follow the latest tick (ms), not the slower day-change %.
-  const chartTone: "up" | "down" | "flat" = (
+  const chartTone: "up" | "down" = (
     chartSymbol === "XAUUSD"
       ? quoteDirection
-      : quoteTickTones[chartSymbol] || quoteDirection
+      : (quoteTickTones[chartSymbol] === "down" || quoteTickTones[chartSymbol] === "up"
+        ? quoteTickTones[chartSymbol]
+        : quoteDirection)
   );
+  // Both market buttons flash together: blue on upticks, red on downticks (Exness-style).
   const marketButtonColor = chartTone === "down" ? "bg-[#e05b61]" : "bg-[#3482e6]";
   const pendingPriceIsValid = pendingDirection === "BUY"
     ? Number(pendingLimitPrice) < Number(quote.ask)
@@ -1586,11 +1623,11 @@ export default function Home() {
 
       {tab === "Charts" && (
         <section>
-          <div className="grid h-[63px] grid-cols-[1fr_0.82fr_1fr] border-y border-[#d9d9d9] text-white">
+          <div data-tick={tickFlash} className="grid h-[63px] grid-cols-[1fr_0.82fr_1fr] border-y border-[#d9d9d9] text-white">
             <button
               aria-label={`Instant Sell at ${Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("SELL"); }}
-              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-left leading-tight`}
+              className={`flex flex-col justify-center px-2 text-left leading-tight text-white transition-colors duration-75 ${marketButtonColor}`}
             >
               <span className="text-[11px]">SELL</span>
               <strong className="text-[20px] tabular-nums">{Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}</strong>
@@ -1603,7 +1640,7 @@ export default function Home() {
             <button
               aria-label={`Instant Buy at ${Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("BUY"); }}
-              className={`flex flex-col justify-center ${marketButtonColor} px-2 text-right leading-tight`}
+              className={`flex flex-col justify-center px-2 text-right leading-tight text-white transition-colors duration-75 ${marketButtonColor}`}
             >
               <span className="text-[11px]">BUY</span>
               <strong className="text-[20px] tabular-nums">{Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}</strong>
