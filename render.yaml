@@ -28,9 +28,9 @@ services:
       - key: BOT_MAX_HOLD_SECONDS
         value: "10"
       - key: DEMO_TICK_INTERVAL_SECONDS
-        value: "0.04"
+        value: "0.05"
       - key: BOT_TICK_INTERVAL_SECONDS
-        value: "0.20"
+        value: "0.25"
       - key: BOT_SCALE_PRICE_STEP
         value: "0.02"
       - key: BOT_VOLUME

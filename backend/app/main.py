@@ -58,12 +58,13 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v5-cors-web"
+BOT_LOGIC_VERSION = "live-pips-instant-v6-live-ticks"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.04"))
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.20"))
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.25"))
+PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.0"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 quote_subscribers: list[asyncio.Queue] = []
 latest_quote_payload: dict | None = None
@@ -921,18 +922,15 @@ def process_bot_cycle() -> None:
         db.close()
 
 
-@app.on_event("startup")
-async def startup() -> None:
-    global account_event_loop
-    account_event_loop = asyncio.get_running_loop()
+async def bootstrap_database_workers() -> None:
     # Retries cover brief Supabase pool saturation during Render rolling restarts.
     last_error: Exception | None = None
     for attempt in range(1, 9):
         try:
-            init_db()
-            ensure_bot_instances()
-            backfill_ledger_opening_balances()
-            reset_summary = hard_reset_open_positions()
+            await asyncio.to_thread(init_db)
+            await asyncio.to_thread(ensure_bot_instances)
+            await asyncio.to_thread(backfill_ledger_opening_balances)
+            reset_summary = await asyncio.to_thread(hard_reset_open_positions)
             logger.warning(
                 "Startup hard reset closed %s open position(s) across %s account(s)",
                 reset_summary["closed"],
@@ -945,11 +943,23 @@ async def startup() -> None:
             logger.warning("Database startup attempt %s/8 failed: %s", attempt, error)
             await asyncio.sleep(min(2 * attempt, 10))
     if last_error is not None:
-        raise last_error
+        logger.error("Database bootstrap failed; quote feed stays live without bot until DB recovers")
+        return
+    app.state.background_tasks.extend([
+        asyncio.create_task(bot_worker()),
+        asyncio.create_task(pending_orders_worker()),
+        asyncio.create_task(account_event_worker()),
+    ])
+
+
+@app.on_event("startup")
+async def startup() -> None:
+    global account_event_loop
+    account_event_loop = asyncio.get_running_loop()
+    # Quote ticks must start immediately and never wait on Supabase.
     app.state.background_tasks = [
         asyncio.create_task(demo_feed()),
-        asyncio.create_task(bot_worker()),
-        asyncio.create_task(account_event_worker()),
+        asyncio.create_task(bootstrap_database_workers()),
     ]
 
 
@@ -1890,15 +1900,40 @@ async def websocket_endpoint(websocket: WebSocket):
 
 
 async def demo_feed() -> None:
+    """In-memory market ticks only — never touch the DB here or charts freeze."""
     while True:
-        tick_market_books()
-        await asyncio.to_thread(process_pending_orders)
-        await publish_quote_payload(build_quote_payload())
+        try:
+            tick_market_books()
+            await publish_quote_payload(build_quote_payload())
+        except Exception:
+            logger.exception("Market tick publish failed")
         await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
+
+
+async def pending_orders_worker() -> None:
+    while True:
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(process_pending_orders),
+                timeout=8,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Pending-order cycle timed out; continuing market feed")
+        except Exception:
+            logger.exception("Pending-order worker failed")
+        await asyncio.sleep(PENDING_ORDER_INTERVAL_SECONDS)
 
 
 async def bot_worker() -> None:
     while True:
-        await asyncio.to_thread(process_bot_cycle)
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(process_bot_cycle),
+                timeout=12,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Bot cycle timed out; continuing market feed")
+        except Exception:
+            logger.exception("Bot worker failed")
         # Slower than market ticks so we don't pin Supabase session slots.
         await asyncio.sleep(BOT_TICK_INTERVAL_SECONDS)

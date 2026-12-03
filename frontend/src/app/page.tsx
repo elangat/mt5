@@ -770,6 +770,7 @@ export default function Home() {
   const lastTickTones = useRef<Record<string, "up" | "down">>({});
   const [quoteTickTones, setQuoteTickTones] = useState<Record<string, "up" | "down" | "flat">>({});
   const quoteSocketRef = useRef<WebSocket | null>(null);
+  const lastQuoteAtRef = useRef(Date.now());
   const refreshFailureLogged = useRef(false);
 
   const applyQuote = useCallback((nextQuote: Quote) => {
@@ -778,6 +779,7 @@ export default function Home() {
       console.warn("Ignoring an invalid market quote.");
       return;
     }
+    lastQuoteAtRef.current = Date.now();
     // Hold the last up/down so Sell/Buy buttons flash with the tick, not with day change %.
     setQuoteDirection((previous) => {
       if (nextMid > previousMid.current) return "up";
@@ -818,16 +820,21 @@ export default function Home() {
     setToken((currentToken) => currentToken === invalidToken ? "" : currentToken);
   }, []);
 
+  const pullHttpQuotes = useCallback(async () => {
+    const [quoteResponse, quotesResponse] = await Promise.all([
+      fetch(`${API}/api/market/quote`),
+      fetch(`${API}/api/market/quotes`),
+    ]);
+    if (!quoteResponse.ok) throw new Error(`Quote request failed (${quoteResponse.status}).`);
+    applyQuote(await quoteResponse.json());
+    if (quotesResponse.ok) setWatchQuotes(await quotesResponse.json());
+  }, [applyQuote]);
+
   const refresh = useCallback(async () => {
     try {
-      if (quoteSocketRef.current?.readyState !== WebSocket.OPEN) {
-        const [quoteResponse, quotesResponse] = await Promise.all([
-          fetch(`${API}/api/market/quote`),
-          fetch(`${API}/api/market/quotes`),
-        ]);
-        if (!quoteResponse.ok) throw new Error(`Quote request failed (${quoteResponse.status}).`);
-        applyQuote(await quoteResponse.json());
-        if (quotesResponse.ok) setWatchQuotes(await quotesResponse.json());
+      const quoteStaleMs = Date.now() - lastQuoteAtRef.current;
+      if (quoteSocketRef.current?.readyState !== WebSocket.OPEN || quoteStaleMs > 1500) {
+        await pullHttpQuotes();
       }
       if (!token) {
         refreshFailureLogged.current = false;
@@ -857,11 +864,12 @@ export default function Home() {
         refreshFailureLogged.current = true;
       }
     }
-  }, [applyQuote, authenticatedFetch, invalidateSession, token]);
+  }, [authenticatedFetch, invalidateSession, pullHttpQuotes, token]);
 
   useEffect(() => {
     let stopped = false;
     let reconnectTimer: number | undefined;
+    let watchdogTimer: number | undefined;
     let socket: WebSocket | null = null;
     let failureLogged = false;
 
@@ -891,13 +899,26 @@ export default function Home() {
     }
 
     connect();
+    // If the socket looks open but stops delivering ticks, force HTTP quotes + reconnect.
+    watchdogTimer = window.setInterval(() => {
+      if (stopped) return;
+      const staleMs = Date.now() - lastQuoteAtRef.current;
+      if (staleMs > 1500) {
+        void pullHttpQuotes().catch(() => undefined);
+      }
+      if (staleMs > 3500 && quoteSocketRef.current) {
+        quoteSocketRef.current.close();
+      }
+    }, 750);
+
     return () => {
       stopped = true;
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      if (watchdogTimer !== undefined) window.clearInterval(watchdogTimer);
       quoteSocketRef.current = null;
       socket?.close();
     };
-  }, [applyQuote]);
+  }, [applyQuote, pullHttpQuotes]);
 
   useEffect(() => {
     if (!token) return;

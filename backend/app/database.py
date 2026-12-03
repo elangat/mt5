@@ -29,6 +29,10 @@ def create_database_engine(database_url: str) -> Engine:
         database_url,
         poolclass=NullPool,
         pool_pre_ping=True,
+        connect_args={
+            "connect_timeout": 5,
+            "options": "-c statement_timeout=5000",
+        },
     )
 
 
