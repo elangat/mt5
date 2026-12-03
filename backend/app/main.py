@@ -1,10 +1,12 @@
 import asyncio
+import concurrent.futures
 import hashlib
 import hmac
 import json
 import logging
 import os
 import random
+import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -59,16 +61,20 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v7.1-responsive"
+BOT_LOGIC_VERSION = "live-pips-instant-v7.2-responsive"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
 # Keep bot cycles slower than quote ticks so Supabase/session slots stay free for the app.
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.5"))
-PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.0"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "1.0"))
+PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.5"))
 BOT_ACTIVE_ACCOUNT_TTL_SECONDS = float(os.getenv("BOT_ACTIVE_ACCOUNT_TTL_SECONDS", "180"))
-BOT_MAX_ACCOUNTS_PER_CYCLE = min(max(int(os.getenv("BOT_MAX_ACCOUNTS_PER_CYCLE", "12")), 1), 40)
+BOT_MAX_ACCOUNTS_PER_CYCLE = min(max(int(os.getenv("BOT_MAX_ACCOUNTS_PER_CYCLE", "5")), 1), 40)
+# Dedicated workers so bot/pending DB cycles cannot exhaust uvicorn's default threadpool
+# (that starvation made /api/auth/demo and /api/account hang while /api/health stayed up).
+_db_worker_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="db-worker")
+_db_worker_lock = threading.Lock()
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 quote_subscribers: list[asyncio.Queue] = []
 latest_quote_payload: dict | None = None
@@ -222,11 +228,15 @@ def current_user(authorization: str | None) -> User:
     except (jwt.InvalidTokenError, KeyError, ValueError):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     db = db_session()
-    user = db.get(User, user_id)
-    db.close()
-    if not user or not user.active:
-        raise HTTPException(status_code=401, detail="Account unavailable")
-    return user
+    try:
+        user = db.get(User, user_id)
+        if not user or not user.active:
+            raise HTTPException(status_code=401, detail="Account unavailable")
+        # Detach while the session is open so later attribute access cannot lazy-load.
+        db.expunge(user)
+        return user
+    finally:
+        db.close()
 
 
 def require_admin(authorization: str | None) -> User:
@@ -982,6 +992,13 @@ async def bootstrap_database_workers() -> None:
 async def startup() -> None:
     global account_event_loop
     account_event_loop = asyncio.get_running_loop()
+    try:
+        from anyio.to_thread import current_default_thread_limiter
+
+        # Keep HTTP sync routes from queuing forever behind a few stuck DB calls.
+        current_default_thread_limiter().total_tokens = 64
+    except Exception:
+        logger.exception("Could not raise default thread limiter")
     # Quote ticks must start immediately and never wait on Supabase.
     app.state.background_tasks = [
         asyncio.create_task(demo_feed()),
@@ -1069,14 +1086,24 @@ def _create_paper_account(*, email: str, password: str, name: str) -> dict:
 
 
 @app.post("/api/auth/demo")
-def demo_session():
+async def demo_session():
     """Always-on paper demo login so the mobile/web app can trade without manual signup."""
     stamp = uuid4().hex[:10]
-    return _create_paper_account(
-        email=f"demo{stamp}@aurum.local",
-        password="Demo123!",
-        name="Demo Trader",
-    )
+
+    def create_demo():
+        return _create_paper_account(
+            email=f"demo{stamp}@aurum.local",
+            password="Demo123!",
+            name="Demo Trader",
+        )
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(create_demo), timeout=12)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="Demo login timed out; retry shortly")
+    except Exception:
+        logger.exception("Demo login failed")
+        raise HTTPException(status_code=503, detail="Demo login unavailable; retry shortly")
 
 
 @app.post("/api/auth/register")
@@ -1949,11 +1976,18 @@ async def demo_feed() -> None:
         await asyncio.sleep(DEMO_TICK_INTERVAL_SECONDS)
 
 
+def _run_db_worker(job_name: str, fn) -> None:
+    """Run background DB work on a private executor so HTTP auth stays responsive."""
+    with _db_worker_lock:
+        fn()
+
+
 async def pending_orders_worker() -> None:
+    loop = asyncio.get_running_loop()
     while True:
         try:
             await asyncio.wait_for(
-                asyncio.to_thread(process_pending_orders),
+                loop.run_in_executor(_db_worker_executor, _run_db_worker, "pending", process_pending_orders),
                 timeout=8,
             )
         except asyncio.TimeoutError:
@@ -1964,10 +1998,11 @@ async def pending_orders_worker() -> None:
 
 
 async def bot_worker() -> None:
+    loop = asyncio.get_running_loop()
     while True:
         try:
             await asyncio.wait_for(
-                asyncio.to_thread(process_bot_cycle),
+                loop.run_in_executor(_db_worker_executor, _run_db_worker, "bot", process_bot_cycle),
                 timeout=8,
             )
         except asyncio.TimeoutError:

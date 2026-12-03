@@ -30,9 +30,9 @@ services:
       - key: DEMO_TICK_INTERVAL_SECONDS
         value: "0.05"
       - key: BOT_TICK_INTERVAL_SECONDS
-        value: "0.5"
+        value: "1.0"
       - key: BOT_MAX_ACCOUNTS_PER_CYCLE
-        value: "12"
+        value: "5"
       - key: BOT_SCALE_PRICE_STEP
         value: "0.02"
       - key: BOT_VOLUME
