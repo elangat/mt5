@@ -59,7 +59,7 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v7-responsive"
+BOT_LOGIC_VERSION = "live-pips-instant-v7.1-responsive"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
@@ -574,17 +574,18 @@ def create_virtual_close(
 
 
 def ensure_bot_instances() -> None:
+    """Create missing bot rows only — never re-enable every historical demo account."""
     db = db_session()
     try:
-        for account in db.query(TradingAccount).all():
-            bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).first()
-            if bot is None:
-                db.add(BotInstance(account_id=account.id, enabled=True))
-            else:
-                bot.enabled = True
-                bot.cooldown_until = None
-                if bot.strategy in {"Short-term momentum demo", "Trend-confirmed scalping demo"}:
-                    bot.strategy = "Trend-following demo"
+        missing_accounts = (
+            db.query(TradingAccount)
+            .outerjoin(BotInstance, BotInstance.account_id == TradingAccount.id)
+            .filter(BotInstance.id.is_(None))
+            .limit(200)
+            .all()
+        )
+        for account in missing_accounts:
+            db.add(BotInstance(account_id=account.id, enabled=True, strategy="Trend-following demo"))
         db.commit()
     finally:
         db.close()
@@ -593,7 +594,8 @@ def ensure_bot_instances() -> None:
 def backfill_ledger_opening_balances() -> None:
     db = db_session()
     try:
-        accounts = db.query(TradingAccount).all()
+        # Cap startup work so historical demo accounts cannot pin the DB on every deploy.
+        accounts = db.query(TradingAccount).order_by(TradingAccount.id.desc()).limit(100).all()
         for account in accounts:
             opening = db.query(LedgerEntry).filter(
                 LedgerEntry.account_id == account.id,
@@ -627,10 +629,14 @@ def hard_reset_open_positions(*, account_id: int | None = None) -> dict:
     accounts_reset = 0
     notify_after_commit: set[int] = set()
     try:
-        accounts_query = db.query(TradingAccount)
         if account_id is not None:
-            accounts_query = accounts_query.filter(TradingAccount.id == account_id)
-        accounts = accounts_query.all()
+            accounts = db.query(TradingAccount).filter(TradingAccount.id == account_id).all()
+        else:
+            open_ids = {
+                row[0]
+                for row in db.query(Position.account_id).filter(Position.status == "OPEN").distinct().all()
+            }
+            accounts = db.query(TradingAccount).filter(TradingAccount.id.in_(open_ids)).all() if open_ids else []
         for account in accounts:
             bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).first()
             open_positions = db.query(Position).filter(
@@ -1407,7 +1413,7 @@ def topup(request: LedgerRequest, authorization: str | None = Header(default=Non
 
 
 @app.get("/api/market/quote")
-def market_quote(symbol: str = "XAUUSD"):
+async def market_quote(symbol: str = "XAUUSD"):
     symbol = symbol.upper()
     if symbol not in MARKET_SPECS:
         raise HTTPException(status_code=404, detail="Unknown symbol")
@@ -1415,7 +1421,7 @@ def market_quote(symbol: str = "XAUUSD"):
 
 
 @app.get("/api/market/quotes")
-def market_quotes():
+async def market_quotes():
     return all_quotes()
 
 
