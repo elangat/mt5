@@ -184,12 +184,11 @@ def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_cappe
     assert next_scale_volume(base, [Decimal("0.05")], Decimal("0.05")) is None
 
 
-def test_entry_batch_opens_three_to_five_legs_on_fresh_entry():
+def test_entry_batch_opens_full_basket_of_at_least_three():
     threshold = Decimal("0.05")
-    fresh_sizes = {entry_batch_size(Decimal("0.01"), threshold, 0, 5) for _ in range(40)}
 
-    assert fresh_sizes <= {3, 4, 5}
-    assert fresh_sizes & {3, 4, 5}
+    assert entry_batch_size(Decimal("0.01"), threshold, 0, 5) == 5
+    assert entry_batch_size(Decimal("0.12"), threshold, 0, 3) == 3
     assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 4
     assert entry_batch_size(Decimal("0.01"), threshold, 2, 5) == 3
     assert entry_batch_size(Decimal("0.12"), threshold, 4, 5) == 1

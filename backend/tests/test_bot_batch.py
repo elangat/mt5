@@ -62,10 +62,7 @@ def test_bot_waits_for_acceptable_spread_then_scales_profitable_entries(monkeypa
 
         monkeypatch.setattr(main, "quote", normal_quote)
         monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("500.00"))
-        monkeypatch.setattr(main, "entry_batch_size", lambda *args, **kwargs: 5)
-        expected_volumes = [
-            Decimal(volume) for volume in ("0.01", "0.02", "0.03", "0.04", "0.05")
-        ]
+        expected_volumes = [Decimal("0.01")] * 5
         main.process_bot_cycle()
         db = test_sessions()
         positions = db.query(Position).filter(

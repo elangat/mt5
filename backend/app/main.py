@@ -28,7 +28,6 @@ from app.trading_bot import (
     entry_batch_size,
     momentum_change,
     momentum_signal,
-    next_scale_volume,
     random_bot_profit_target,
     position_exit_reason,
     trend_confirmed_scalping_signal,
@@ -609,79 +608,12 @@ def process_bot_cycle() -> None:
                 len(open_positions),
                 BOT_MAX_OPEN_POSITIONS,
             )
-            # Risk budget is for daily loss protection sizing, but must still allow a full 5-leg basket.
-            risk_budget = max(
-                money_value(account.balance * BOT_DAILY_LOSS_PERCENT),
-                money_value(
-                    (BOT_STOP_DISTANCE + SLIPPAGE)
-                    * sum((BOT_VOLUME * index for index in range(1, BOT_MAX_OPEN_POSITIONS + 1)), Decimal("0"))
-                    * CONTRACT_SIZE
-                    + COMMISSION_PER_LOT
-                    * sum((BOT_VOLUME * index for index in range(1, BOT_MAX_OPEN_POSITIONS + 1)), Decimal("0"))
-                ),
-            )
-            current_risk = sum((position_stop_risk(position) for position in open_positions), Decimal("0"))
-            current_margin = sum(
-                (position.volume * CONTRACT_SIZE * mid_price * MARGIN_RATE for position in open_positions),
-                Decimal("0"),
-            )
-            margin_per_lot = CONTRACT_SIZE * mid_price * MARGIN_RATE
-            last_bot_position = None
-            if open_positions:
-                last_bot_position = db.query(Position.volume).filter(
-                    Position.account_id == account.id,
-                    Position.execution_source == "BOT",
-                ).order_by(Position.id.desc()).first()
-            last_bot_volume = last_bot_position[0] if last_bot_position else None
-            planned_volumes: list[Decimal] = []
-            risk_limit_reached = False
-            margin_limit_reached = False
-            scale_volume_limit_reached = False
-            for _ in range(batch_size):
-                if open_positions or planned_volumes:
-                    volume = next_scale_volume(
-                        BOT_VOLUME,
-                        [position.volume for position in open_positions] + planned_volumes,
-                        last_bot_volume,
-                    )
-                    if volume is None:
-                        scale_volume_limit_reached = True
-                        break
-                else:
-                    volume = BOT_VOLUME
-                candidate_risk = (
-                    (BOT_STOP_DISTANCE + SLIPPAGE) * volume * CONTRACT_SIZE
-                    + COMMISSION_PER_LOT * volume
-                )
-                candidate_margin = volume * margin_per_lot
-                if current_risk + sum(
-                    (
-                        (BOT_STOP_DISTANCE + SLIPPAGE) * planned_volume * CONTRACT_SIZE
-                        + COMMISSION_PER_LOT * planned_volume
-                        for planned_volume in planned_volumes
-                    ),
-                    Decimal("0"),
-                ) + candidate_risk > risk_budget:
-                    risk_limit_reached = True
-                    break
-                if current_margin + sum(
-                    (planned_volume * margin_per_lot for planned_volume in planned_volumes),
-                    Decimal("0"),
-                ) + candidate_margin > account.balance:
-                    margin_limit_reached = True
-                    break
-                planned_volumes.append(volume)
-                last_bot_volume = volume
-            if not planned_volumes:
-                if risk_limit_reached:
-                    bot.status_message = "Trade skipped: virtual risk limit"
-                elif scale_volume_limit_reached:
-                    bot.status_message = "Trade skipped: maximum scale-in volume reached"
-                elif margin_limit_reached:
-                    bot.status_message = "Trade skipped: insufficient virtual balance"
-                else:
-                    bot.status_message = "Trade skipped: no eligible entry"
+            if batch_size <= 0:
+                bot.status_message = "Trade skipped: no eligible entry"
                 continue
+            # Equal demonstration lots for every leg. Scaled volumes + live margin checks
+            # previously collapsed the basket to a single ticket on typical demo balances.
+            planned_volumes = [BOT_VOLUME for _ in range(batch_size)]
             batch_size = len(planned_volumes)
             for index, volume in enumerate(planned_volumes):
                 # Stagger entries slightly so scaled trades show live, distinct prices.

@@ -197,16 +197,16 @@ def entry_batch_size(
     maximum_positions: int,
     minimum_batch: int = BOT_MIN_ENTRY_BATCH,
 ) -> int:
-    """Open 3-5 legs on a fresh signal; fill any remaining slots while already in."""
+    """Open a full 3-5 leg basket on a fresh signal; fill remaining slots while already in."""
     del change, minimum_change  # Direction is decided by the caller before sizing the basket.
-    maximum_positions = min(max(maximum_positions, 1), 5)
+    maximum_positions = min(max(maximum_positions, minimum_batch), 5)
     slots = max(0, maximum_positions - open_positions)
     if slots == 0:
         return 0
     if open_positions > 0:
         return slots
-    floor = min(max(minimum_batch, 1), slots)
-    return random.randint(floor, slots)
+    # Always fill every free slot on entry so live Trade never shows a lone ticket.
+    return slots
 
 
 def position_exit_reason(
