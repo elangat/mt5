@@ -21,7 +21,7 @@ import {
   Ellipsis,
   History,
   Menu,
-  MessageSquare,
+  MessagesSquare,
   Pencil,
   Plus,
   RefreshCw,
@@ -147,7 +147,7 @@ const tabs: { name: Tab; icon: typeof ArrowDownUp }[] = [
   { name: "Charts", icon: CandlestickChart },
   { name: "Trade", icon: Waypoints },
   { name: "History", icon: History },
-  { name: "Messages", icon: MessageSquare },
+  { name: "Messages", icon: MessagesSquare },
 ];
 
 function money(value: string | undefined) {
@@ -357,14 +357,10 @@ function CrosshairToolIcon() {
 }
 
 function MessagesTabIcon() {
-  // Reference nav: ~24px bubbles, badge ~1/3 of icon height, top-right.
   return (
     <span aria-hidden="true" className="relative inline-grid h-6 w-6 place-items-center">
-      <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3.8 4.2h9.6a2.7 2.7 0 0 1 2.7 2.7v4.2a2.7 2.7 0 0 1-2.7 2.7H9.4L6.2 16.2v-2.4H3.8A2.7 2.7 0 0 1 1.1 11.1V6.9a2.7 2.7 0 0 1 2.7-2.7Z" />
-        <path d="M10.2 9.4h8.9a2.5 2.5 0 0 1 2.5 2.5v3.8a2.5 2.5 0 0 1-2.5 2.5h-2.3v2.1l-2.9-2.1h-3.7a2.5 2.5 0 0 1-2.5-2.5v-1.4" />
-      </svg>
-      <span className="absolute -right-[3px] -top-[3px] grid h-[14px] min-w-[14px] place-items-center rounded-full bg-[#e53945] px-[3px] text-[9px] font-bold leading-none text-white">2</span>
+      <MessagesSquare size={22} strokeWidth={2.05} absoluteStrokeWidth className="overflow-visible" />
+      <span className="absolute -right-[2px] -top-[2px] grid h-[13px] min-w-[13px] place-items-center rounded-full bg-[#e53945] px-[3px] text-[9px] font-bold leading-none text-white">2</span>
     </span>
   );
 }
