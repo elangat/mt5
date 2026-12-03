@@ -16,16 +16,28 @@ import {
 } from "lightweight-charts";
 import {
   ArrowDownUp,
+  Award,
+  Bell,
+  BookOpen,
   CalendarDays,
   CandlestickChart,
+  CircleHelp,
   Ellipsis,
+  EllipsisVertical,
   History,
+  Info,
+  Mail,
   Menu,
   MessagesSquare,
+  Newspaper,
   Pencil,
   Plus,
+  QrCode,
   RefreshCw,
+  Send,
+  Settings,
   ShieldCheck,
+  Users,
   Waypoints,
   X,
 } from "lucide-react";
@@ -90,6 +102,15 @@ const QUOTE_SLIPPAGE = 0.1;
 const MARGIN_RATE = 0.01;
 const BOT_PROFIT_MULTIPLIER = 5;
 const BOT_LOSS_MULTIPLIER = 0.5;
+const BROKER = {
+  name: "nextgen",
+  company: "Exness (KE) Limited",
+  login: "134985921",
+  server: "ExnessKE-MT5Real9",
+  serverShort: "ExnessKE-MT5R...",
+  accessPoint: "Access Point #2, Hedge",
+  logoSrc: "/icons/exness.png",
+} as const;
 type Trade = {
   id: number;
   symbol: string;
@@ -412,6 +433,32 @@ function WalletIcon() {
   return <AssetIcon src="/icons/wallet.png" size={26} />;
 }
 
+function ExnessLogo({ size = 44 }: { size?: number }) {
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={BROKER.logoSrc}
+      alt="Exness"
+      width={size}
+      height={size}
+      className="rounded-[10px] object-cover"
+      style={{ width: size, height: size }}
+      draggable={false}
+    />
+  );
+}
+
+function SideMenuTradeIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[22px] w-[22px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.5 16.5 9 9.8 13.4 13.6 20.5 5.8" />
+      <circle cx="3.5" cy="16.5" r="1.7" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="9.8" r="1.7" fill="currentColor" stroke="none" />
+      <circle cx="20.5" cy="5.8" r="1.7" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function TradeMetricRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="trade-metric-row">
@@ -681,6 +728,8 @@ export default function Home() {
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
   const [volume, setVolume] = useState("0.10");
   const [showOrder, setShowOrder] = useState(false);
+  const [showSideMenu, setShowSideMenu] = useState(false);
+  const [showAccounts, setShowAccounts] = useState(false);
   const [showBalanceMenu, setShowBalanceMenu] = useState(false);
   const [balanceAction, setBalanceAction] = useState<"menu" | "deposit" | "withdrawal">("menu");
   const [balanceAmount, setBalanceAmount] = useState("100.00");
@@ -1167,7 +1216,14 @@ export default function Home() {
     <main className="relative min-h-screen bg-white pb-[64px] text-[#111111]">
       <header className={`relative flex items-center px-4 sm:px-6 ${tab === "Charts" ? "h-[68px]" : tab === "Trade" ? "h-[60px] justify-between" : "h-[68px] justify-between"}`}>
         <div className={`flex min-w-0 items-center ${tab === "Charts" ? "" : tab === "Trade" ? "gap-3" : "gap-4"}`}>
-          <button aria-label="Open menu" className="shrink-0 text-[#333333]"><Menu size={25} strokeWidth={2.25} /></button>
+          <button
+            aria-label="Open menu"
+            aria-expanded={showSideMenu}
+            onClick={() => setShowSideMenu(true)}
+            className="shrink-0 text-[#333333]"
+          >
+            <Menu size={25} strokeWidth={2.25} />
+          </button>
           {tab !== "Charts" && <div className={`min-w-0 ${tab === "Trade" ? "leading-[1.15]" : "leading-tight"}`}>
             <p className={`${tab === "Trade" ? "text-[18px] font-bold tracking-[-0.01em] text-[#111]" : "text-[17px]"}`}>{title}</p>
             {tab === "Trade" && !showBalanceMenu && livePositions.length > 0 && (
@@ -1816,6 +1872,145 @@ export default function Home() {
           );
         })}
       </nav>
+
+      {showSideMenu && (
+        <div className="fixed inset-0 z-40 flex">
+          <aside className="flex h-full w-[86%] max-w-[360px] flex-col bg-white shadow-2xl">
+            <div className="border-b border-[#ececec] px-4 pb-3 pt-[calc(12px+env(safe-area-inset-top))]">
+              <div className="flex items-start gap-3">
+                <ExnessLogo size={46} />
+                <div className="min-w-0 flex-1 pt-0.5">
+                  <p className="truncate text-[18px] font-bold leading-tight text-[#111]">{BROKER.name}</p>
+                  <p className="mt-0.5 truncate text-[13px] leading-tight text-[#8a8a8a]">
+                    {BROKER.login} - {BROKER.serverShort}
+                  </p>
+                  <p className="mt-1 text-[15px] font-semibold tabular-nums text-[#111]">
+                    {money(String(liveEquity))} USD
+                  </p>
+                  <button
+                    onClick={() => {
+                      setShowSideMenu(false);
+                      setShowAccounts(true);
+                    }}
+                    className="mt-1 text-[14px] font-medium text-[#2f7fd6]"
+                  >
+                    Manage accounts
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto px-1 py-1">
+              {([
+                { key: "Trade", label: "Trade", icon: <SideMenuTradeIcon />, action: () => setTab("Trade") },
+                { key: "News", label: "News", icon: <Newspaper size={22} strokeWidth={1.85} />, action: () => setTab("Messages") },
+                { key: "Mailbox", label: "Mailbox", icon: <Mail size={22} strokeWidth={1.85} />, badge: "8", action: () => setTab("Messages") },
+                { key: "Journal", label: "Journal", icon: <BookOpen size={22} strokeWidth={1.85} />, action: () => setTab("History") },
+                { key: "Settings", label: "Settings", icon: <Settings size={22} strokeWidth={1.85} />, action: () => openBalanceMenu() },
+                { key: "Calendar", label: "Economic calendar", icon: <CalendarDays size={22} strokeWidth={1.85} />, ads: true, action: () => setTab("Quotes") },
+                { key: "Community", label: "Traders Community", icon: <Users size={22} strokeWidth={1.85} />, action: () => setTab("Messages") },
+                { key: "MQL5", label: "MQL5 Algo Trading", icon: <Send size={22} strokeWidth={1.85} />, action: () => setTab("Charts") },
+                { key: "Guide", label: "User guide", icon: <CircleHelp size={22} strokeWidth={1.85} />, action: () => setTab("Messages") },
+                { key: "About", label: "About", icon: <Info size={22} strokeWidth={1.85} />, action: () => setShowAccounts(true) },
+              ] as const).map((item) => (
+                <button
+                  key={item.key}
+                  onClick={() => {
+                    setShowSideMenu(false);
+                    item.action();
+                  }}
+                  className="flex h-[52px] w-full items-center gap-4 px-4 text-left text-[17px] font-semibold text-[#222] active:bg-[#f3f3f3]"
+                >
+                  <span className="grid h-7 w-7 place-items-center text-[#222]">{item.icon}</span>
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="truncate">{item.label}</span>
+                    {"ads" in item && item.ads ? (
+                      <span className="rounded-full bg-[#3b82d6] px-2 py-[1px] text-[11px] font-bold leading-none text-white">Ads</span>
+                    ) : null}
+                  </span>
+                  {"badge" in item && item.badge ? (
+                    <span className="grid h-[22px] min-w-[22px] place-items-center rounded-full bg-[#e53945] px-1.5 text-[12px] font-bold text-white">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </nav>
+          </aside>
+          <button
+            aria-label="Close menu"
+            className="h-full flex-1 bg-[#00000066]"
+            onClick={() => setShowSideMenu(false)}
+          />
+        </div>
+      )}
+
+      {showAccounts && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-[#ececee]">
+          <header className="flex h-[60px] items-center justify-between bg-white px-4 pt-[env(safe-area-inset-top)] shadow-sm">
+            <div className="flex items-center gap-3">
+              <button
+                aria-label="Open menu"
+                onClick={() => {
+                  setShowAccounts(false);
+                  setShowSideMenu(true);
+                }}
+                className="text-[#333]"
+              >
+                <Menu size={25} strokeWidth={2.25} />
+              </button>
+              <h1 className="text-[20px] font-bold text-[#111]">Accounts</h1>
+            </div>
+            <div className="flex items-center gap-4 text-[#454545]">
+              <button aria-label="Certificates" className="grid h-8 w-8 place-items-center"><Award size={22} strokeWidth={1.9} /></button>
+              <button aria-label="Add account" className="grid h-8 w-8 place-items-center"><Plus size={24} strokeWidth={2.1} /></button>
+              <button aria-label="More account options" className="grid h-8 w-8 place-items-center"><EllipsisVertical size={22} strokeWidth={2} /></button>
+            </div>
+          </header>
+
+          <div className="flex-1 overflow-y-auto px-3 pb-6 pt-3">
+            <article className="relative rounded-2xl bg-white px-4 pb-4 pt-3 shadow-sm">
+              <span className="absolute right-3 top-3 rounded bg-[#ececec] px-2 py-[2px] text-[12px] font-semibold text-[#6f6f6f]">
+                Read Only
+              </span>
+              <div className="flex items-start gap-3 pr-16">
+                <ExnessLogo size={48} />
+                <div className="min-w-0">
+                  <p className="text-[20px] font-bold leading-tight text-[#111]">{BROKER.name}</p>
+                  <p className="mt-0.5 text-[15px] font-medium text-[#2f7fd6]">{BROKER.company}</p>
+                </div>
+              </div>
+
+              <div className="mt-4 flex items-center gap-2 text-[16px] font-semibold text-[#222]">
+                <span>{BROKER.login}</span>
+                <span className="text-[#bbb]">|</span>
+                <span>{BROKER.server}</span>
+                <Info size={15} strokeWidth={2.2} className="text-[#8a8a8a]" />
+              </div>
+              <p className="mt-1 text-[14px] text-[#8a8a8a]">{BROKER.accessPoint}</p>
+
+              <p className="mt-5 text-[28px] font-bold tabular-nums leading-none text-[#111]">
+                {money(String(liveEquity))} USD
+              </p>
+              <p className="mt-2 text-[13px] text-[#8a8a8a]">
+                Balance {money(account.balance)} · Equity updates live
+              </p>
+
+              <div className="mt-5 flex items-center justify-between text-[#555]">
+                <button aria-label="Account QR code" className="grid h-9 w-9 place-items-center"><QrCode size={22} strokeWidth={1.9} /></button>
+                <button aria-label="Account notifications" className="grid h-9 w-9 place-items-center"><Bell size={22} strokeWidth={1.9} /></button>
+              </div>
+            </article>
+
+            <button
+              onClick={() => setShowAccounts(false)}
+              className="mt-4 h-12 w-full rounded-xl bg-white text-[16px] font-semibold text-[#2f7fd6] shadow-sm"
+            >
+              Back to Trade
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
