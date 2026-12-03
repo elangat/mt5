@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal, init_db
 from app.models import AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
 from app.trading_bot import (
+    BOT_ABSOLUTE_MAX_HOLD_SECONDS,
     BOT_TARGET_BASKET,
     adjusted_bot_pnl,
     as_naive_utc,
@@ -55,7 +56,7 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "8"))
 BOT_MIN_HOLD_SECONDS = 4
 BOT_MAX_HOLD_SECONDS = 12
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-stack-v1"
+BOT_LOGIC_VERSION = "live-pips-stack-v2-hard-reset"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
@@ -465,6 +466,41 @@ def ensure_bot_instances() -> None:
         db.close()
 
 
+def hard_reset_open_positions(*, account_id: int | None = None) -> dict:
+    """Force-close open tickets and clear bot cooldown so a stuck trade cannot freeze trading."""
+    db = db_session()
+    closed = 0
+    accounts_reset = 0
+    try:
+        accounts = db.query(TradingAccount).all()
+        if account_id is not None:
+            accounts = [account for account in accounts if account.id == account_id]
+        for account in accounts:
+            bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).first()
+            open_positions = db.query(Position).filter(
+                Position.account_id == account.id,
+                Position.status == "OPEN",
+            ).all()
+            for position in open_positions:
+                create_virtual_close(db, account, position, "startup_reset", bot)
+                closed += 1
+            if bot is not None:
+                bot.enabled = True
+                bot.cooldown_until = None
+                bot.status_message = (
+                    f"Hard reset cleared {len(open_positions)} open position(s) [{BOT_LOGIC_VERSION}]"
+                )
+            accounts_reset += 1
+        db.commit()
+        return {"closed": closed, "accounts": accounts_reset}
+    except Exception:
+        db.rollback()
+        logger.exception("Hard reset of open positions failed")
+        raise
+    finally:
+        db.close()
+
+
 def process_bot_cycle() -> None:
     if len(recent_prices) < 6:
         return
@@ -490,12 +526,16 @@ def process_bot_cycle() -> None:
                 Position.account_id == account.id,
                 Position.status == "OPEN",
             ).all()
-            for position in open_positions:
+            for position in list(open_positions):
                 if position.execution_source != "BOT":
                     continue
                 min_hold = timedelta(seconds=BOT_MIN_HOLD_SECONDS)
                 held_for = held_duration(position.opened_at, now)
                 try:
+                    # Immediate kill switch for tickets that somehow survived past the hard cap.
+                    if held_for >= timedelta(seconds=BOT_ABSOLUTE_MAX_HOLD_SECONDS):
+                        create_virtual_close(db, account, position, "timeout", bot)
+                        continue
                     reason = position_exit_reason(
                         position.direction,
                         bid,
@@ -524,7 +564,11 @@ def process_bot_cycle() -> None:
                     if reason:
                         create_virtual_close(db, account, position, reason, bot)
                 except Exception:
-                    logger.exception("Failed to evaluate/close bot position %s", position.id)
+                    logger.exception("Failed to evaluate/close bot position %s; forcing reset close", position.id)
+                    try:
+                        create_virtual_close(db, account, position, "startup_reset", bot)
+                    except Exception:
+                        logger.exception("Forced close also failed for position %s", position.id)
 
             if not bot.enabled:
                 continue
@@ -680,6 +724,12 @@ async def startup() -> None:
         try:
             init_db()
             ensure_bot_instances()
+            reset_summary = hard_reset_open_positions()
+            logger.warning(
+                "Startup hard reset closed %s open position(s) across %s account(s)",
+                reset_summary["closed"],
+                reset_summary["accounts"],
+            )
             last_error = None
             break
         except Exception as error:  # noqa: BLE001 - startup must keep retrying pool exhaustion
@@ -857,6 +907,23 @@ def bot_control(request: BotControlRequest, authorization: str | None = Header(d
         return {"enabled": bot.enabled, "status": "RUNNING" if bot.enabled else "STOPPED"}
     finally:
         db.close()
+
+
+@app.post("/api/bot/hard-reset")
+def bot_hard_reset(authorization: str | None = Header(default=None)):
+    user = current_user(authorization)
+    db = db_session()
+    try:
+        account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        account_id = account.id
+    finally:
+        db.close()
+    summary = hard_reset_open_positions(account_id=account_id)
+    return {
+        "status": "reset",
+        "closed": summary["closed"],
+        "logicVersion": BOT_LOGIC_VERSION,
+    }
 
 
 @app.post("/api/wallet/topup")
