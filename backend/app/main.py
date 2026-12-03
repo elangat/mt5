@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, init_db
 from app.models import AccountAuditEntry, AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
+from app.paper_runtime import paper_runtime
 from app.trading_bot import (
     BOT_ABSOLUTE_MAX_HOLD_SECONDS,
     BOT_TARGET_BASKET,
@@ -61,16 +62,17 @@ BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "0"))
 BOT_MIN_HOLD_SECONDS = 2
 BOT_MAX_HOLD_SECONDS = 10
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
-BOT_LOGIC_VERSION = "live-pips-instant-v7.2-responsive"
+BOT_LOGIC_VERSION = "live-pips-instant-v8-memory"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
-# Keep bot cycles slower than quote ticks so Supabase/session slots stay free for the app.
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "1.0"))
+# Memory bot can tick faster — it no longer contends with Supabase on every cycle.
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.35"))
 PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.5"))
-BOT_ACTIVE_ACCOUNT_TTL_SECONDS = float(os.getenv("BOT_ACTIVE_ACCOUNT_TTL_SECONDS", "180"))
-BOT_MAX_ACCOUNTS_PER_CYCLE = min(max(int(os.getenv("BOT_MAX_ACCOUNTS_PER_CYCLE", "5")), 1), 40)
+BOT_ACTIVE_ACCOUNT_TTL_SECONDS = float(os.getenv("BOT_ACTIVE_ACCOUNT_TTL_SECONDS", "300"))
+BOT_MAX_ACCOUNTS_PER_CYCLE = min(max(int(os.getenv("BOT_MAX_ACCOUNTS_PER_CYCLE", "20")), 1), 40)
+DEMO_ACCOUNT_POOL_SIZE = min(max(int(os.getenv("DEMO_ACCOUNT_POOL_SIZE", "24")), 4), 64)
 # Dedicated workers so bot/pending DB cycles cannot exhaust uvicorn's default threadpool
 # (that starvation made /api/auth/demo and /api/account hang while /api/health stayed up).
 _db_worker_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="db-worker")
@@ -409,10 +411,30 @@ def money_value(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _memory_snapshot_for(account_id: int) -> dict | None:
+    state = paper_runtime.get(account_id)
+    if state is None:
+        return None
+    current = quote()
+    return paper_runtime.snapshot_payload(
+        state,
+        bid=Decimal(current["bid"]),
+        ask=Decimal(current["ask"]),
+        mid=Decimal(current["mid"]),
+        contract_size=CONTRACT_SIZE,
+        margin_rate=MARGIN_RATE,
+        logic_version=BOT_LOGIC_VERSION,
+        hold_min=BOT_MIN_HOLD_SECONDS,
+        hold_max=BOT_MAX_HOLD_SECONDS,
+        max_open=BOT_MAX_OPEN_POSITIONS,
+    )
+
+
 def notify_account_changed(account_id: int) -> None:
     loop = account_event_loop
     if loop is None or loop.is_closed():
         return
+    snapshot = _memory_snapshot_for(account_id) or {"type": "account_updated"}
 
     def publish() -> None:
         for queue in account_event_subscribers.get(account_id, set()):
@@ -422,11 +444,37 @@ def notify_account_changed(account_id: int) -> None:
                 except asyncio.QueueEmpty:
                     pass
             try:
-                queue.put_nowait({"type": "account_updated"})
+                queue.put_nowait(snapshot)
             except asyncio.QueueFull:
                 logger.warning("Account event queue is full for account %s", account_id)
 
     loop.call_soon_threadsafe(publish)
+
+
+def ensure_memory_account(
+    account: TradingAccount,
+    user: User,
+    *,
+    bot_enabled: bool = True,
+    reset: bool = False,
+):
+    if reset:
+        return paper_runtime.reset_account(
+            account_id=account.id,
+            user_id=user.id,
+            email=user.email,
+            balance=account.balance,
+            realized_pnl=account.realized_pnl,
+            bot_enabled=bot_enabled,
+        )
+    return paper_runtime.ensure_account(
+        account_id=account.id,
+        user_id=user.id,
+        email=user.email,
+        balance=account.balance,
+        realized_pnl=account.realized_pnl,
+        bot_enabled=bot_enabled,
+    )
 
 
 def account_event_signatures(account_ids: list[int]) -> dict[int, tuple[int, int, str]]:
@@ -472,21 +520,10 @@ def live_active_account_ids(max_age: float = BOT_ACTIVE_ACCOUNT_TTL_SECONDS) -> 
 
 
 async def account_event_worker() -> None:
-    previous: dict[int, tuple[int, int, str]] = {}
+    # Memory runtime pushes snapshots directly via notify_account_changed.
+    # Keep this loop as a lightweight heartbeat so subscribers reconnect cleanly.
     while True:
-        await asyncio.sleep(2)
-        try:
-            watched = sorted(account_event_subscribers.keys())
-            if not watched:
-                previous = {}
-                continue
-            current = await asyncio.to_thread(account_event_signatures, watched)
-            for account_id, signature in current.items():
-                if account_id in previous and previous[account_id] != signature:
-                    notify_account_changed(account_id)
-            previous = current
-        except Exception:
-            logger.exception("Could not poll the shared ledger for account events")
+        await asyncio.sleep(5)
 
 
 def position_mark_to_market(
@@ -678,284 +715,40 @@ def hard_reset_open_positions(*, account_id: int | None = None) -> dict:
 
 
 def process_bot_cycle() -> None:
+    """Memory-first bot cycle — no Supabase queries on the trading hot path."""
     if len(recent_prices) < 6:
         return
-    now = utc_now_naive()
     current = quote()
-    bid = Decimal(current["bid"])
-    ask = Decimal(current["ask"])
-    prices = list(recent_prices)
-    confirmed_direction = trend_confirmed_scalping_signal(
-        prices,
-        BOT_MIN_MOMENTUM,
-        BOT_MIN_TREND_GAP,
-        BOT_MIN_TREND_MOVE,
-    )
-    db = db_session()
-    notify_after_commit: set[int] = set()
     try:
-        open_account_ids = {
-            row[0]
-            for row in db.query(Position.account_id).filter(Position.status == "OPEN").distinct().all()
-        }
-        # Never scan every demo bot — that saturates Supabase and freezes /api/health for the app.
-        priority_ids = list(open_account_ids | live_active_account_ids())[:BOT_MAX_ACCOUNTS_PER_CYCLE]
-        if not priority_ids:
-            return
-        instances = (
-            db.query(BotInstance)
-            .filter(
-                BotInstance.enabled.is_(True),
-                BotInstance.account_id.in_(priority_ids),
-            )
-            .all()
+        paper_runtime.process_bot_cycle(
+            active_ids=live_active_account_ids(),
+            prices=list(recent_prices),
+            bid=Decimal(current["bid"]),
+            ask=Decimal(current["ask"]),
+            spread=Decimal(current["spread"]),
+            max_accounts=BOT_MAX_ACCOUNTS_PER_CYCLE,
+            bot_volume=BOT_VOLUME,
+            max_open=BOT_MAX_OPEN_POSITIONS,
+            min_momentum=BOT_MIN_MOMENTUM,
+            min_trend_gap=BOT_MIN_TREND_GAP,
+            min_trend_move=BOT_MIN_TREND_MOVE,
+            max_spread=BOT_MAX_SPREAD,
+            add_cooldown=BOT_ADD_COOLDOWN_SECONDS,
+            stop_distance=BOT_STOP_DISTANCE,
+            cooldown_seconds=BOT_COOLDOWN_SECONDS,
+            max_idle=BOT_MAX_IDLE_SECONDS,
+            min_hold=BOT_MIN_HOLD_SECONDS,
+            max_hold=BOT_MAX_HOLD_SECONDS,
+            scale_step=BOT_SCALE_PRICE_STEP,
+            daily_loss_percent=BOT_DAILY_LOSS_PERCENT,
+            commission_per_lot=COMMISSION_PER_LOT,
+            contract_size=CONTRACT_SIZE,
+            slippage=SLIPPAGE,
+            logic_version=BOT_LOGIC_VERSION,
+            on_changed=notify_account_changed,
         )
-        for bot in instances:
-            account = db.get(TradingAccount, bot.account_id)
-            if account is None:
-                continue
-            open_positions = db.query(Position).filter(
-                Position.account_id == account.id,
-                Position.status == "OPEN",
-            ).all()
-            live_momentum = momentum_signal(prices, BOT_MIN_MOMENTUM)
-            for position in list(open_positions):
-                if position.execution_source != "BOT":
-                    if position.stop_loss is None:
-                        position.stop_loss = (
-                            position.entry_price - BOT_STOP_DISTANCE
-                            if position.direction == "BUY"
-                            else position.entry_price + BOT_STOP_DISTANCE
-                        )
-                    exit_reason = trend_position_exit_reason(
-                        position.direction,
-                        bid,
-                        ask,
-                        position.stop_loss,
-                        position.take_profit,
-                        None,
-                    )
-                    if exit_reason in {"stop_loss", "take_profit"}:
-                        create_virtual_close(db, account, position, exit_reason)
-                        notify_after_commit.add(account.id)
-                    continue
-                min_hold = timedelta(seconds=BOT_MIN_HOLD_SECONDS)
-                held_for = held_duration(position.opened_at, now)
-                try:
-                    # Immediate kill switch for tickets that somehow survived past the hard cap.
-                    if held_for >= timedelta(seconds=BOT_ABSOLUTE_MAX_HOLD_SECONDS):
-                        create_virtual_close(db, account, position, "timeout", bot)
-                        notify_after_commit.add(account.id)
-                        continue
-                    reason = position_exit_reason(
-                        position.direction,
-                        bid,
-                        ask,
-                        position.stop_loss,
-                        position.take_profit,
-                        position.opened_at,
-                        now,
-                        timedelta(seconds=bot_hold_duration_seconds(
-                            position.id,
-                            BOT_MIN_HOLD_SECONDS,
-                            BOT_MAX_HOLD_SECONDS,
-                        )),
-                        min_duration=min_hold,
-                    )
-                    # After the short floor, allow trend/TP exits; absolute max hold is enforced inside position_exit_reason.
-                    if reason is None and held_for >= min_hold:
-                        reason = trend_position_exit_reason(
-                            position.direction,
-                            bid,
-                            ask,
-                            position.stop_loss,
-                            position.take_profit,
-                            confirmed_direction,
-                        )
-                    # Flip as soon as momentum turns — avoids SELL-only baskets that hang until timeout.
-                    if (
-                        reason is None
-                        and held_for >= min_hold
-                        and live_momentum is not None
-                        and live_momentum != position.direction
-                    ):
-                        reason = "trend_reversal"
-                    if reason:
-                        create_virtual_close(db, account, position, reason, bot)
-                        notify_after_commit.add(account.id)
-                except Exception:
-                    logger.exception("Failed to evaluate/close bot position %s; forcing reset close", position.id)
-                    try:
-                        create_virtual_close(db, account, position, "startup_reset", bot)
-                        notify_after_commit.add(account.id)
-                    except Exception:
-                        logger.exception("Forced close also failed for position %s", position.id)
-
-            if not bot.enabled:
-                continue
-            start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            daily_pnl = money_value(
-                db.query(func.coalesce(func.sum(Position.realized_pnl), Decimal("0")))
-                .filter(
-                    Position.account_id == account.id,
-                    Position.status == "CLOSED",
-                    Position.closed_at >= start_of_day,
-                )
-                .scalar()
-                or Decimal("0")
-            )
-            daily_loss_limit = money_value(account.balance * BOT_DAILY_LOSS_PERCENT)
-            if daily_pnl <= -daily_loss_limit:
-                bot.enabled = False
-                bot.status_message = "Paused by daily loss protection"
-                continue
-
-            open_positions = db.query(Position).filter(
-                Position.account_id == account.id,
-                Position.status == "OPEN",
-            ).all()
-
-            last_trade_at = as_naive_utc(bot.last_trade_at) if bot.last_trade_at else None
-            cooldown_until = as_naive_utc(bot.cooldown_until) if bot.cooldown_until else None
-            if open_positions:
-                idle_for = 0.0
-            else:
-                idle_anchor = last_trade_at
-                if cooldown_until is not None:
-                    idle_anchor = max(idle_anchor, cooldown_until) if idle_anchor else cooldown_until
-                idle_for = (
-                    max(0.0, (now - idle_anchor).total_seconds())
-                    if idle_anchor is not None
-                    else float(BOT_MAX_IDLE_SECONDS)
-                )
-            if cooldown_until and cooldown_until > now:
-                # Hard cap: never remain idle longer than BOT_MAX_IDLE_SECONDS.
-                flat_for = (
-                    max(0.0, (now - last_trade_at).total_seconds())
-                    if last_trade_at is not None
-                    else float(BOT_MAX_IDLE_SECONDS)
-                )
-                if not open_positions and flat_for >= BOT_MAX_IDLE_SECONDS:
-                    bot.cooldown_until = None
-                else:
-                    bot.status_message = "Waiting: re-entry cooldown"
-                    continue
-            if any(position.execution_source != "BOT" for position in open_positions):
-                bot.status_message = "Waiting: close manual positions before bot entries"
-                continue
-            if Decimal(current["spread"]) > BOT_MAX_SPREAD:
-                bot.status_message = "Waiting: spread exceeds trend limit"
-                continue
-            price_change = momentum_change(prices)
-            # Prefer confirmed trend, then live momentum so BUY and SELL both fire.
-            direction = confirmed_direction or live_momentum
-            last_closed = (
-                db.query(Position)
-                .filter(
-                    Position.account_id == account.id,
-                    Position.status == "CLOSED",
-                    Position.execution_source == "BOT",
-                )
-                .order_by(Position.closed_at.desc())
-                .first()
-            )
-            last_direction = last_closed.direction if last_closed is not None else None
-            if open_positions:
-                # Keep scaling the live basket even if the strict trend filter flickers off.
-                basket_direction = open_positions[0].direction
-                if direction is None:
-                    direction = basket_direction
-                elif direction != basket_direction:
-                    # Exit loop already closed on momentum flip; wait one cycle before re-entry.
-                    bot.status_message = f"Waiting: flipping toward {direction}"
-                    continue
-            elif direction is None:
-                # Flat baskets enter immediately — no wait for trend confirmation.
-                direction = momentum_signal(prices) or (
-                    ("SELL" if last_direction == "BUY" else "BUY")
-                    if last_direction
-                    else ("BUY" if (price_change or Decimal("0")) >= 0 else "SELL")
-                )
-            if direction is None:
-                direction = "BUY"
-            if any(position.direction != direction for position in open_positions):
-                bot.status_message = "Waiting: existing bot positions have opposite direction"
-                continue
-            if open_positions and last_trade_at and now - last_trade_at < timedelta(seconds=BOT_ADD_COOLDOWN_SECONDS):
-                bot.status_message = "Waiting: add-on cooldown"
-                continue
-
-            if open_positions:
-                trend_ok = (
-                    confirmed_direction == direction
-                    or live_momentum == direction
-                    or confirmed_momentum_signal(prices, BOT_MIN_MOMENTUM) == direction
-                )
-                if not trend_ok:
-                    bot.status_message = "Waiting: trend must stay aligned before stacking more legs"
-                    continue
-
-            # Enter near market so floating PnL ticks from the first pip like the reference video.
-            execution = ask if direction == "BUY" else bid
-            slots = entry_batch_size(
-                price_change or Decimal("0"),
-                BOT_MIN_MOMENTUM,
-                len(open_positions),
-                BOT_MAX_OPEN_POSITIONS,
-                target_basket=BOT_TARGET_BASKET,
-            )
-            if slots <= 0:
-                bot.status_message = "Trade skipped: basket already full"
-                continue
-
-            # Equal lot stack like the reference video (same volume, slightly staggered prices).
-            planned_volumes = [BOT_VOLUME for _ in range(slots)]
-            for index, volume in enumerate(planned_volumes):
-                staggered = (
-                    execution + (BOT_SCALE_PRICE_STEP * index)
-                    if direction == "BUY"
-                    else execution - (BOT_SCALE_PRICE_STEP * index)
-                )
-                stop_loss = staggered - BOT_STOP_DISTANCE if direction == "BUY" else staggered + BOT_STOP_DISTANCE
-                commission = COMMISSION_PER_LOT * volume
-                take_profit = bot_profit_target_price(
-                    direction,
-                    staggered,
-                    volume,
-                    commission,
-                    random_bot_profit_target(),
-                    CONTRACT_SIZE,
-                    SLIPPAGE,
-                )
-                db.add(Position(
-                    account_id=account.id,
-                    symbol="XAUUSD",
-                    direction=direction,
-                    volume=volume,
-                    entry_price=staggered,
-                    stop_loss=stop_loss,
-                    take_profit=take_profit,
-                    commission=commission,
-                    execution_source="BOT",
-                    opened_at=now,
-                ))
-            if planned_volumes:
-                notify_after_commit.add(account.id)
-            bot.last_trade_at = now
-            total_positions = len(open_positions) + len(planned_volumes)
-            action = "stacked" if not open_positions else "added"
-            bot.status_message = (
-                f"Automatically {action} {len(planned_volumes)} equal-lot {direction} "
-                f"position(s); {total_positions}/{BOT_MAX_OPEN_POSITIONS} open [{BOT_LOGIC_VERSION}]"
-            )
-        db.commit()
-        for changed_account_id in notify_after_commit:
-            notify_account_changed(changed_account_id)
     except Exception:
-        db.rollback()
         logger.exception("Automatic paper-trading cycle failed")
-    finally:
-        db.close()
 
 
 async def bootstrap_database_workers() -> None:
@@ -965,13 +758,21 @@ async def bootstrap_database_workers() -> None:
         try:
             await asyncio.to_thread(init_db)
             await asyncio.to_thread(ensure_bot_instances)
-            await asyncio.to_thread(backfill_ledger_opening_balances)
-            reset_summary = await asyncio.to_thread(hard_reset_open_positions)
-            logger.warning(
-                "Startup hard reset closed %s open position(s) across %s account(s)",
-                reset_summary["closed"],
-                reset_summary["accounts"],
-            )
+            # Opening-balance backfill is optional and can wait — never block trading startup.
+            try:
+                await asyncio.wait_for(asyncio.to_thread(backfill_ledger_opening_balances), timeout=8)
+            except Exception:
+                logger.warning("Ledger backfill skipped/timed out; continuing with memory runtime")
+            # Paper trading is memory-first; DB open tickets are cleared best-effort only.
+            try:
+                reset_summary = await asyncio.wait_for(asyncio.to_thread(hard_reset_open_positions), timeout=8)
+                logger.warning(
+                    "Startup hard reset closed %s open position(s) across %s account(s)",
+                    reset_summary["closed"],
+                    reset_summary["accounts"],
+                )
+            except Exception:
+                logger.warning("Startup DB position reset skipped/timed out; memory runtime stays authoritative")
             last_error = None
             break
         except Exception as error:  # noqa: BLE001 - startup must keep retrying pool exhaustion
@@ -1040,7 +841,13 @@ async def health():
     }
 
 
-def _create_paper_account(*, email: str, password: str, name: str) -> dict:
+def _activate_paper_session(user: User, account: TradingAccount, *, reset_memory: bool = False) -> dict:
+    ensure_memory_account(account, user, bot_enabled=True, reset=reset_memory)
+    mark_account_active(account.id)
+    return {"access_token": create_token(user.id), "token_type": "bearer"}
+
+
+def _create_paper_account(*, email: str, password: str, name: str, reset_memory: bool = True) -> dict:
     db = db_session()
     try:
         existing = db.query(User).filter(User.email == email.lower()).first()
@@ -1052,9 +859,11 @@ def _create_paper_account(*, email: str, password: str, name: str) -> dict:
             else:
                 bot.enabled = True
                 bot.cooldown_until = None
+            if reset_memory:
+                account.balance = Decimal("10000.00")
+                account.realized_pnl = Decimal("0.00")
             db.commit()
-            mark_account_active(account.id)
-            return {"access_token": create_token(existing.id), "token_type": "bearer"}
+            return _activate_paper_session(existing, account, reset_memory=reset_memory)
 
         user = User(
             email=email.lower(),
@@ -1076,8 +885,7 @@ def _create_paper_account(*, email: str, password: str, name: str) -> dict:
             idempotency_key=f"opening-balance-{account.id}",
         ))
         db.commit()
-        mark_account_active(account.id)
-        return {"access_token": create_token(user.id), "token_type": "bearer"}
+        return _activate_paper_session(user, account, reset_memory=True)
     except Exception:
         db.rollback()
         raise
@@ -1085,20 +893,63 @@ def _create_paper_account(*, email: str, password: str, name: str) -> dict:
         db.close()
 
 
+def _acquire_demo_session() -> dict:
+    """Reuse a fixed pool of demo identities so login does not create unbounded DB rows."""
+    db = db_session()
+    try:
+        active_ids = live_active_account_ids()
+        rows = (
+            db.query(User, TradingAccount, BotInstance)
+            .join(TradingAccount, TradingAccount.user_id == User.id)
+            .outerjoin(BotInstance, BotInstance.account_id == TradingAccount.id)
+            .filter(User.email.like("demo%@aurum.local"))
+            .order_by(TradingAccount.id.asc())
+            .limit(DEMO_ACCOUNT_POOL_SIZE)
+            .all()
+        )
+        for user, account, bot in rows:
+            if account.id in active_ids:
+                continue
+            if bot is None:
+                db.add(BotInstance(account_id=account.id, enabled=True))
+            else:
+                bot.enabled = True
+                bot.cooldown_until = None
+                bot.status_message = "Running in paper mode"
+            account.balance = Decimal("10000.00")
+            account.realized_pnl = Decimal("0.00")
+            db.commit()
+            return _activate_paper_session(user, account, reset_memory=True)
+
+        if len(rows) >= DEMO_ACCOUNT_POOL_SIZE:
+            # Pool is busy — soft-reuse the first pool row.
+            user, account, bot = rows[0]
+            if bot is None:
+                db.add(BotInstance(account_id=account.id, enabled=True))
+            else:
+                bot.enabled = True
+                bot.cooldown_until = None
+            account.balance = Decimal("10000.00")
+            account.realized_pnl = Decimal("0.00")
+            db.commit()
+            return _activate_paper_session(user, account, reset_memory=True)
+    finally:
+        db.close()
+
+    stamp = uuid4().hex[:10]
+    return _create_paper_account(
+        email=f"demo{stamp}@aurum.local",
+        password="Demo123!",
+        name="Demo Trader",
+        reset_memory=True,
+    )
+
+
 @app.post("/api/auth/demo")
 async def demo_session():
-    """Always-on paper demo login so the mobile/web app can trade without manual signup."""
-    stamp = uuid4().hex[:10]
-
-    def create_demo():
-        return _create_paper_account(
-            email=f"demo{stamp}@aurum.local",
-            password="Demo123!",
-            name="Demo Trader",
-        )
-
+    """Paper demo login — reuses a bounded account pool and seeds the in-memory runtime."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(create_demo), timeout=12)
+        return await asyncio.wait_for(asyncio.to_thread(_acquire_demo_session), timeout=12)
     except asyncio.TimeoutError:
         raise HTTPException(status_code=503, detail="Demo login timed out; retry shortly")
     except Exception:
@@ -1125,12 +976,22 @@ def register(request: AuthRequest):
 @app.post("/api/auth/login")
 def login(request: AuthRequest):
     db = db_session()
-    user = db.query(User).filter(User.email == request.email.lower()).first()
-    if not user or not verify_password(request.password, user.password_hash):
+    try:
+        user = db.query(User).filter(User.email == request.email.lower()).first()
+        if not user or not verify_password(request.password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+        account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).first()
+        ensure_memory_account(
+            account,
+            user,
+            bot_enabled=True if bot is None else bool(bot.enabled),
+            reset=False,
+        )
+        mark_account_active(account.id)
+        return {"access_token": create_token(user.id), "token_type": "bearer"}
+    finally:
         db.close()
-        raise HTTPException(status_code=401, detail="Invalid email or password")
-    db.close()
-    return {"access_token": create_token(user.id), "token_type": "bearer"}
 
 
 @app.post("/api/account/events-ticket")
@@ -1148,48 +1009,39 @@ def create_account_events_ticket(authorization: str | None = Header(default=None
     return {"ticket": ticket}
 
 
+def _memory_state_for_user(user: User):
+    state = paper_runtime.get_by_user_id(user.id)
+    if state is not None:
+        return state
+    db = db_session()
+    try:
+        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
+        bot = db.query(BotInstance).filter(BotInstance.account_id == acct.id).first()
+        return ensure_memory_account(
+            acct,
+            user,
+            bot_enabled=True if bot is None else bool(bot.enabled),
+        )
+    finally:
+        db.close()
+
+
 @app.get("/api/account")
 def account(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
-    db = db_session()
-    acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-    positions = db.query(Position).filter(Position.account_id == acct.id, Position.status == "OPEN").all()
+    state = _memory_state_for_user(user)
+    mark_account_active(state.account_id)
     current = quote()
-    bid = Decimal(current["bid"])
-    ask = Decimal(current["ask"])
-    floating = Decimal("0")
-    used_margin = Decimal("0")
-    for position in positions:
-        floating += position_mark_to_market(
-            position,
-            bid,
-            ask,
-            include_exit_slippage=False,
-            apply_bot_multiplier=True,
-        )
-        used_margin += position.volume * CONTRACT_SIZE * mid_price * MARGIN_RATE
-    equity = acct.balance + floating
-    free_margin = equity - used_margin
-    margin_level = (equity / used_margin * Decimal("100")) if used_margin else None
-    result = {
-        "accountId": acct.id,
-        "accountType": "PAPER",
-        "currency": acct.currency,
-        "balance": str(acct.balance),
-        "createdAt": user.created_at.isoformat(),
-        "email": user.email,
-        "equity": str(equity),
-        "floatingPnl": str(floating),
-        "realizedPnl": str(acct.realized_pnl),
-        "role": user.role,
-        "usedMargin": str(used_margin),
-        "freeMargin": str(free_margin),
-        "marginLevel": str(margin_level) if margin_level is not None else None,
-        "openPositions": len(positions),
-    }
-    mark_account_active(acct.id)
-    db.close()
-    return result
+    return paper_runtime.account_payload(
+        state,
+        bid=Decimal(current["bid"]),
+        ask=Decimal(current["ask"]),
+        mid=Decimal(current["mid"]),
+        contract_size=CONTRACT_SIZE,
+        margin_rate=MARGIN_RATE,
+        role=user.role,
+        created_at=user.created_at.isoformat() if getattr(user, "created_at", None) else None,
+    )
 
 
 @app.get("/api/account/transactions")
@@ -1337,72 +1189,53 @@ def create_account_transaction(
 @app.get("/api/bot/status")
 def bot_status(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
-    db = db_session()
-    try:
-        account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-        mark_account_active(account.id)
-        bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).one()
-        start_of_day = utc_now_naive().replace(hour=0, minute=0, second=0, microsecond=0)
-        closed_today_count, closed_today_pnl = db.query(
-            func.count(Position.id),
-            func.coalesce(func.sum(Position.realized_pnl), Decimal("0")),
-        ).filter(
-            Position.account_id == account.id,
-            Position.execution_source == "BOT",
-            Position.status == "CLOSED",
-            Position.closed_at >= start_of_day,
-        ).one()
-        return {
-            "enabled": bot.enabled,
-            "status": "RUNNING" if bot.enabled else "STOPPED",
-            "mode": "PAPER",
-            "strategy": bot.strategy,
-            "statusMessage": bot.status_message,
-            "lastTradeAt": bot.last_trade_at.isoformat() if bot.last_trade_at else None,
-            "tradesToday": closed_today_count,
-            "dailyPnl": str(closed_today_pnl),
-            "openPositions": db.query(Position).filter(
-                Position.account_id == account.id,
-                Position.execution_source == "BOT",
-                Position.status == "OPEN",
-            ).count(),
-            "logicVersion": BOT_LOGIC_VERSION,
-            "holdMinSeconds": BOT_MIN_HOLD_SECONDS,
-            "holdMaxSeconds": BOT_MAX_HOLD_SECONDS,
-            "maxOpenPositions": BOT_MAX_OPEN_POSITIONS,
-        }
-    finally:
-        db.close()
+    state = _memory_state_for_user(user)
+    mark_account_active(state.account_id)
+    return paper_runtime.bot_status_payload(
+        state,
+        logic_version=BOT_LOGIC_VERSION,
+        hold_min=BOT_MIN_HOLD_SECONDS,
+        hold_max=BOT_MAX_HOLD_SECONDS,
+        max_open=BOT_MAX_OPEN_POSITIONS,
+    )
 
 
 @app.post("/api/bot/control")
 def bot_control(request: BotControlRequest, authorization: str | None = Header(default=None)):
     user = current_user(authorization)
+    state = _memory_state_for_user(user)
+    paper_runtime.set_bot_enabled(state.account_id, request.enabled)
     db = db_session()
     try:
-        account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-        bot = db.query(BotInstance).filter(BotInstance.account_id == account.id).one()
-        bot.enabled = request.enabled
-        bot.status_message = "Running in paper mode" if request.enabled else "Paused by account owner"
-        db.commit()
-        return {"enabled": bot.enabled, "status": "RUNNING" if bot.enabled else "STOPPED"}
+        bot = db.query(BotInstance).filter(BotInstance.account_id == state.account_id).first()
+        if bot is not None:
+            bot.enabled = request.enabled
+            bot.status_message = "Running in paper mode" if request.enabled else "Paused by account owner"
+            db.commit()
     finally:
         db.close()
+    notify_account_changed(state.account_id)
+    return {"enabled": request.enabled, "status": "RUNNING" if request.enabled else "STOPPED"}
 
 
 @app.post("/api/bot/hard-reset")
 def bot_hard_reset(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
-    db = db_session()
-    try:
-        account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-        account_id = account.id
-    finally:
-        db.close()
-    summary = hard_reset_open_positions(account_id=account_id)
+    state = _memory_state_for_user(user)
+    closed = len(state.open_positions)
+    paper_runtime.reset_account(
+        account_id=state.account_id,
+        user_id=user.id,
+        email=user.email,
+        balance=Decimal("10000.00"),
+        realized_pnl=Decimal("0.00"),
+        bot_enabled=True,
+    )
+    mark_account_active(state.account_id)
+    notify_account_changed(state.account_id)
     return {
         "status": "reset",
-        "closed": summary["closed"],
+        "closed": closed,
         "logicVersion": BOT_LOGIC_VERSION,
     }
 
@@ -1455,128 +1288,83 @@ async def market_quotes():
 @app.get("/api/positions")
 def positions(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
-    db = db_session()
-    try:
-        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-        mark_account_active(acct.id)
-        rows = db.query(Position).filter(Position.account_id == acct.id, Position.status == "OPEN").all()
-        current = quote()
-        bid = Decimal(current["bid"])
-        ask = Decimal(current["ask"])
-        result = []
-        for position in rows:
-            floating = position_mark_to_market(
-                position,
-                bid,
-                ask,
-                include_exit_slippage=False,
-                apply_bot_multiplier=True,
-            )
-            result.append({
-                "id": position.id,
-                "symbol": position.symbol,
-                "direction": position.direction,
-                "volume": str(position.volume),
-                "entryPrice": str(position.entry_price),
-                "currentPrice": str(bid if position.direction == "BUY" else ask),
-                "stopLoss": str(position.stop_loss) if position.stop_loss is not None else None,
-                "takeProfit": str(position.take_profit) if position.take_profit is not None else None,
-                "commission": str(position.commission),
-                "executionSource": position.execution_source,
-                "floatingPnl": str(floating),
-                "openedAt": position.opened_at.isoformat(),
-            })
-        return result
-    finally:
-        db.close()
+    state = _memory_state_for_user(user)
+    mark_account_active(state.account_id)
+    current = quote()
+    return paper_runtime.positions_payload(
+        state,
+        bid=Decimal(current["bid"]),
+        ask=Decimal(current["ask"]),
+        contract_size=CONTRACT_SIZE,
+    )
 
 
 @app.post("/api/trading/orders")
 def open_order(request: TradeRequest, authorization: str | None = Header(default=None)):
     user = current_user(authorization)
-    db = db_session()
-    try:
-        acct = db.query(TradingAccount).filter(
-            TradingAccount.user_id == user.id,
-        ).with_for_update().one()
-        current = quote()
-        mid = Decimal(current["mid"])
-        existing_positions = db.query(Position).filter(
-            Position.account_id == acct.id,
-            Position.status == "OPEN",
-        ).all()
-        used_margin = sum(
-            (item.volume * CONTRACT_SIZE * mid * MARGIN_RATE for item in existing_positions),
-            Decimal("0"),
-        )
-        floating = sum(
-            (
-                position_mark_to_market(
-                    item,
-                    Decimal(current["bid"]),
-                    Decimal(current["ask"]),
-                    apply_bot_multiplier=True,
-                )
-                for item in existing_positions
-            ),
-            Decimal("0"),
-        )
-        required_margin = request.volume * CONTRACT_SIZE * mid * MARGIN_RATE
-        free_margin = acct.balance + floating - used_margin
-        if free_margin < required_margin:
-            raise HTTPException(status_code=422, detail="Insufficient free margin")
-        execution = Decimal(current["ask"]) + SLIPPAGE if request.direction == "BUY" else Decimal(current["bid"]) - SLIPPAGE
-        commission = COMMISSION_PER_LOT * request.volume
-        stop_loss = request.stop_loss
-        if stop_loss is None:
-            stop_loss = (
-                execution - BOT_STOP_DISTANCE
-                if request.direction == "BUY"
-                else execution + BOT_STOP_DISTANCE
+    state = _memory_state_for_user(user)
+    mark_account_active(state.account_id)
+    current = quote()
+    mid = Decimal(current["mid"])
+    bid = Decimal(current["bid"])
+    ask = Decimal(current["ask"])
+    used_margin = sum(
+        (item.volume * CONTRACT_SIZE * mid * MARGIN_RATE for item in state.open_positions),
+        Decimal("0"),
+    )
+    floating = sum(
+        (
+            paper_runtime.mark_to_market(
+                item,
+                bid=bid,
+                ask=ask,
+                contract_size=CONTRACT_SIZE,
             )
-        elif (
-            (request.direction == "BUY" and stop_loss >= execution)
-            or (request.direction == "SELL" and stop_loss <= execution)
-        ):
-            raise HTTPException(status_code=422, detail="Stop loss must be beyond the entry price")
-        if request.take_profit is not None and (
-            (request.direction == "BUY" and request.take_profit <= execution)
-            or (request.direction == "SELL" and request.take_profit >= execution)
-        ):
-            raise HTTPException(status_code=422, detail="Take profit must be beyond the entry price")
-        new_stop_risk = (
-            abs(execution - stop_loss) + SLIPPAGE
-        ) * request.volume * CONTRACT_SIZE + commission
-        existing_stop_risk = sum(
-            (position_stop_risk(item) for item in existing_positions),
-            Decimal("0"),
+            for item in state.open_positions
+        ),
+        Decimal("0"),
+    )
+    required_margin = request.volume * CONTRACT_SIZE * mid * MARGIN_RATE
+    free_margin = state.balance + floating - used_margin
+    if free_margin < required_margin:
+        raise HTTPException(status_code=422, detail="Insufficient free margin")
+    execution = ask + SLIPPAGE if request.direction == "BUY" else bid - SLIPPAGE
+    commission = COMMISSION_PER_LOT * request.volume
+    stop_loss = request.stop_loss
+    if stop_loss is None:
+        stop_loss = (
+            execution - BOT_STOP_DISTANCE
+            if request.direction == "BUY"
+            else execution + BOT_STOP_DISTANCE
         )
-        if existing_stop_risk + new_stop_risk > acct.balance + floating:
-            raise HTTPException(status_code=422, detail="Order exceeds account loss protection")
-        position = Position(
-            account_id=acct.id,
-            symbol="XAUUSD",
-            direction=request.direction,
-            volume=request.volume,
-            entry_price=execution,
-            stop_loss=stop_loss,
-            take_profit=request.take_profit,
-            commission=commission,
-        )
-        db.add(position)
-        db.commit()
-        db.refresh(position)
-        result = {
-            "id": position.id,
-            "direction": position.direction,
-            "executionPrice": str(execution),
-            "commission": str(commission),
-        }
-        account_id = acct.id
-    finally:
-        db.close()
-    notify_account_changed(account_id)
-    return result
+    elif (
+        (request.direction == "BUY" and stop_loss >= execution)
+        or (request.direction == "SELL" and stop_loss <= execution)
+    ):
+        raise HTTPException(status_code=422, detail="Stop loss must be beyond the entry price")
+    if request.take_profit is not None and (
+        (request.direction == "BUY" and request.take_profit <= execution)
+        or (request.direction == "SELL" and request.take_profit >= execution)
+    ):
+        raise HTTPException(status_code=422, detail="Take profit must be beyond the entry price")
+    position = paper_runtime.open_manual(
+        state,
+        direction=request.direction,
+        volume=request.volume,
+        execution=execution,
+        stop_loss=stop_loss,
+        stop_distance=BOT_STOP_DISTANCE,
+        commission=commission,
+    )
+    if request.take_profit is not None:
+        position.take_profit = request.take_profit
+    notify_account_changed(state.account_id)
+    return {
+        "id": position.id,
+        "direction": position.direction,
+        "executionPrice": str(execution),
+        "commission": str(commission),
+    }
 
 
 def pending_order_response(order: PendingOrder) -> dict:
@@ -1703,55 +1491,37 @@ def process_pending_orders() -> None:
 @app.post("/api/positions/{position_id}/close")
 def close_position(position_id: int, authorization: str | None = Header(default=None)):
     user = current_user(authorization)
-    db = db_session()
-    try:
-        acct = db.query(TradingAccount).filter(
-            TradingAccount.user_id == user.id,
-        ).with_for_update().one()
-        position = db.query(Position).filter(
-            Position.id == position_id,
-            Position.account_id == acct.id,
-        ).with_for_update().first()
-        if not position or position.status != "OPEN":
-            raise HTTPException(status_code=404, detail="Position not found")
-        pnl = create_virtual_close(db, acct, position, "manual close")
-        exit_price = position.exit_price
-        db.commit()
-        account_id = acct.id
-    finally:
-        db.close()
-    notify_account_changed(account_id)
-    return {"status": "closed", "exitPrice": str(exit_price), "netPnl": str(pnl)}
+    state = _memory_state_for_user(user)
+    mark_account_active(state.account_id)
+    current = quote()
+    before = next((item for item in state.open_positions if item.id == position_id), None)
+    if before is None:
+        raise HTTPException(status_code=404, detail="Position not found")
+    closed = paper_runtime.close_by_id(
+        state,
+        position_id,
+        bid=Decimal(current["bid"]),
+        ask=Decimal(current["ask"]),
+        contract_size=CONTRACT_SIZE,
+        slippage=SLIPPAGE,
+    )
+    if not closed:
+        raise HTTPException(status_code=404, detail="Position not found")
+    history_item = state.history[0] if state.history else None
+    notify_account_changed(state.account_id)
+    return {
+        "status": "closed",
+        "exitPrice": history_item["exitPrice"] if history_item else None,
+        "netPnl": history_item["netPnl"] if history_item else "0.00",
+    }
 
 
 @app.get("/api/history")
 def history(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
-    db = db_session()
-    try:
-        acct = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).one()
-        mark_account_active(acct.id)
-        rows = (
-            db.query(Position)
-            .filter(Position.account_id == acct.id, Position.status == "CLOSED")
-            .order_by(Position.closed_at.desc())
-            .limit(100)
-            .all()
-        )
-        return [{
-            "id": row.id,
-            "symbol": row.symbol,
-            "direction": row.direction,
-            "volume": str(row.volume),
-            "entryPrice": str(row.entry_price),
-            "exitPrice": str(row.exit_price),
-            "commission": str(row.commission),
-            "netPnl": str(row.realized_pnl),
-            "openedAt": row.opened_at.isoformat() if row.opened_at else None,
-            "closedAt": row.closed_at.isoformat() if row.closed_at else None,
-        } for row in rows]
-    finally:
-        db.close()
+    state = _memory_state_for_user(user)
+    mark_account_active(state.account_id)
+    return list(state.history)
 
 
 @app.get("/api/admin/accounts")

@@ -952,8 +952,20 @@ export default function Home() {
         socket = eventsSocket;
         eventsSocket.onmessage = (event) => {
           try {
-            const message = JSON.parse(event.data) as { type?: string };
-            if (message.type === "account_updated") void refresh();
+            const message = JSON.parse(event.data) as {
+              type?: string;
+              account?: Account;
+              positions?: Position[];
+            };
+            if (message.type === "account_snapshot" && message.account && message.positions) {
+              setAccount(message.account);
+              setPositions(message.positions);
+              refreshFailureLogged.current = false;
+              return;
+            }
+            if (message.type === "account_updated" || message.type === "account_snapshot") {
+              void refresh();
+            }
           } catch (reason) {
             console.warn("Could not read the account synchronization event.", reason);
           }
@@ -1030,13 +1042,13 @@ export default function Home() {
   useEffect(() => {
     const poll = () => { void refresh(); };
     const initialPoll = window.setTimeout(poll, 0);
-    // Quotes stay on the websocket; account/positions poll gently so Render/Supabase stay responsive.
-    const timer = window.setInterval(poll, positions.length > 0 ? 400 : 500);
+    // Prefer websocket account snapshots; HTTP is only a slow safety net.
+    const timer = window.setInterval(poll, 2000);
     return () => {
       window.clearTimeout(initialPoll);
       window.clearInterval(timer);
     };
-  }, [positions.length, refresh]);
+  }, [refresh]);
 
   async function trade(direction: "BUY" | "SELL") {
     if (!token) {

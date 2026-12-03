@@ -1,37 +1,23 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-
 from app import main
-from app.models import Base, BotInstance, Position, TradingAccount, User
+from app.paper_runtime import paper_runtime
 
 
 def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
+    account_id = 9001
+    user_id = 9001
+    paper_runtime.reset_account(
+        account_id=account_id,
+        user_id=user_id,
+        email="bot-batch-test@example.test",
+        balance=Decimal("10000"),
+        realized_pnl=Decimal("0"),
+        bot_enabled=True,
     )
-    Base.metadata.create_all(engine)
-    test_sessions = sessionmaker(bind=engine, autoflush=False)
-    db = test_sessions()
-    user = User(email="bot-batch-test@example.test", password_hash="test", name="Bot test")
-    db.add(user)
-    db.flush()
-    account = TradingAccount(user_id=user.id, balance=Decimal("10000"), realized_pnl=Decimal("0"))
-    db.add(account)
-    db.flush()
-    db.add(BotInstance(account_id=account.id, enabled=True))
-    db.commit()
-    account_id = account.id
-    db.close()
-
-    monkeypatch.setattr(main, "db_session", test_sessions)
     monkeypatch.setattr(main, "mid_price", Decimal("3573.30"))
-    monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("1.00"))
+    monkeypatch.setattr("app.paper_runtime.random_bot_profit_target", lambda: Decimal("1.00"))
     main.mark_account_active(account_id)
 
     def set_rising_prices(end_price):
@@ -52,39 +38,26 @@ def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
             lambda: {**normal_quote(), "spread": "0.50"},
         )
         main.process_bot_cycle()
-        db = test_sessions()
-        bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
-        assert bot.status_message == "Waiting: spread exceeds trend limit"
-        assert db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).count() == 0
-        db.close()
+        state = paper_runtime.get(account_id)
+        assert state is not None
+        assert state.bot_status_message == "Waiting: spread exceeds trend limit"
+        assert len(state.open_positions) == 0
 
         monkeypatch.setattr(main, "quote", normal_quote)
         main.process_bot_cycle()
-        db = test_sessions()
-        positions = db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).order_by(Position.id).all()
+        state = paper_runtime.get(account_id)
+        assert state is not None
+        positions = sorted(state.open_positions, key=lambda item: item.id)
         assert len(positions) == 3
         assert {position.direction for position in positions} == {"BUY"}
         assert [position.volume for position in positions] == [Decimal("0.50")] * 3
         assert len({position.entry_price for position in positions}) == 3
-        db.close()
 
-        db = test_sessions()
-        for position in db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).all():
+        for position in positions:
             position.take_profit = position.entry_price + Decimal("0.50")
             position.opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
                 seconds=main.BOT_MIN_HOLD_SECONDS + 1
             )
-        db.commit()
-        db.close()
 
         main.mid_price = Decimal("3582.00")
         main.recent_prices.clear()
@@ -93,41 +66,44 @@ def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
             for index in range(30)
         )
         main.process_bot_cycle()
-        db = test_sessions()
-        assert db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "CLOSED",
-        ).count() == 3
-        assert db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).count() == 0
-        db.close()
+        state = paper_runtime.get(account_id)
+        assert state is not None
+        assert len(state.history) >= 3
+        # Same cycle may immediately flip into a fresh opposite basket after TP exits.
+        assert all(position.direction == "SELL" for position in state.open_positions) or len(state.open_positions) == 0
 
-        db = test_sessions()
-        expired_position = Position(
+        paper_runtime.reset_account(
             account_id=account_id,
-            symbol="XAUUSD",
+            user_id=user_id,
+            email="bot-batch-test@example.test",
+            balance=Decimal("10000"),
+            bot_enabled=True,
+        )
+        main.mark_account_active(account_id)
+        state = paper_runtime.get(account_id)
+        assert state is not None
+        expired = paper_runtime.open_manual(
+            state,
             direction="BUY",
             volume=Decimal("0.50"),
-            entry_price=Decimal("3582.00"),
+            execution=Decimal("3582.00"),
             stop_loss=Decimal("3500.00"),
-            take_profit=Decimal("3600.00"),
+            stop_distance=main.BOT_STOP_DISTANCE,
             commission=Decimal("0.50"),
-            execution_source="BOT",
-            opened_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=16),
         )
-        db.add(expired_position)
-        db.commit()
-        expired_position_id = expired_position.id
-        db.close()
+        expired.execution_source = "BOT"
+        expired.take_profit = Decimal("3600.00")
+        expired.opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=16)
 
         main.process_bot_cycle()
-        db = test_sessions()
-        expired_position = db.get(Position, expired_position_id)
-        assert expired_position.status == "CLOSED"
-        assert expired_position.closed_at is not None
-        db.close()
+        state = paper_runtime.get(account_id)
+        assert state is not None
+        assert all(item.id != expired.id for item in state.open_positions)
+        assert any(item["id"] == expired.id for item in state.history)
     finally:
         main.recent_prices.clear()
-        engine.dispose()
+        paper_runtime.reset_account(
+            account_id=account_id,
+            user_id=user_id,
+            email="bot-batch-test@example.test",
+        )
