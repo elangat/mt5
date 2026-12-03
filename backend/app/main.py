@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal, init_db
 from app.models import AdminAuditEntry, BotInstance, LedgerEntry, PendingOrder, Position, TradingAccount, User
 from app.trading_bot import (
+    BOT_TARGET_BASKET,
     adjusted_bot_pnl,
     as_naive_utc,
     bot_hold_duration_seconds,
@@ -30,7 +31,6 @@ from app.trading_bot import (
     held_duration,
     momentum_change,
     momentum_signal,
-    next_scale_volume,
     random_bot_profit_target,
     position_exit_reason,
     trend_confirmed_scalping_signal,
@@ -47,20 +47,20 @@ BOT_MIN_MOMENTUM = Decimal(os.getenv("BOT_MIN_MOMENTUM", "0.05"))
 BOT_MIN_TREND_GAP = Decimal(os.getenv("BOT_MIN_TREND_GAP", "0.10"))
 BOT_MIN_TREND_MOVE = Decimal(os.getenv("BOT_MIN_TREND_MOVE", "0.20"))
 BOT_MAX_SPREAD = Decimal(os.getenv("BOT_MAX_SPREAD", "0.40"))
-BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "1"))
+BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "0"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
-BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "3"))
-BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "20"))
-# Hard window requested for live paper trading. Ignore stale Render env overrides.
-BOT_MIN_HOLD_SECONDS = 25
-BOT_MAX_HOLD_SECONDS = 45
-BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.03"))
-BOT_LOGIC_VERSION = "scale-0.01-then-trend-v2"
+BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "1"))
+BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "8"))
+# Match the live-pips reference: stack equal lots and flip them within seconds.
+BOT_MIN_HOLD_SECONDS = 4
+BOT_MAX_HOLD_SECONDS = 12
+BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.02"))
+BOT_LOGIC_VERSION = "live-pips-stack-v1"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
 DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.35"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.20"))
 MARGIN_RATE = Decimal(os.getenv("XAUUSD_MARGIN_RATE", "0.01"))
 quote_subscribers: list[asyncio.Queue] = []
 latest_quote_payload: dict | None = None
@@ -511,7 +511,7 @@ def process_bot_cycle() -> None:
                         )),
                         min_duration=min_hold,
                     )
-                    # After the 25s floor, allow trend/TP style exits; 45s hard-cap is inside position_exit_reason.
+                    # After the short floor, allow trend/TP exits; absolute max hold is enforced inside position_exit_reason.
                     if reason is None and held_for >= min_hold:
                         reason = trend_position_exit_reason(
                             position.direction,
@@ -605,46 +605,29 @@ def process_bot_cycle() -> None:
                 bot.status_message = "Waiting: add-on cooldown"
                 continue
 
+            if open_positions:
+                trend_ok = (
+                    confirmed_direction == direction
+                    or confirmed_momentum_signal(prices, BOT_MIN_MOMENTUM) == direction
+                )
+                if not trend_ok:
+                    bot.status_message = "Waiting: trend must stay aligned before stacking more legs"
+                    continue
+
             execution = ask + SLIPPAGE if direction == "BUY" else bid - SLIPPAGE
             slots = entry_batch_size(
                 price_change or Decimal("0"),
                 BOT_MIN_MOMENTUM,
                 len(open_positions),
                 BOT_MAX_OPEN_POSITIONS,
+                target_basket=BOT_TARGET_BASKET,
             )
             if slots <= 0:
                 bot.status_message = "Trade skipped: basket already full"
                 continue
 
-            planned_volumes: list[Decimal] = []
-            if not open_positions:
-                # Probe leg first.
-                planned_volumes = [BOT_VOLUME]
-            else:
-                trend_ok = (
-                    confirmed_direction == direction
-                    or confirmed_momentum_signal(prices, BOT_MIN_MOMENTUM) == direction
-                )
-                if not trend_ok:
-                    bot.status_message = "Waiting: trend must stay aligned before scaling lot sizes"
-                    continue
-                last_bot_position = db.query(Position.volume).filter(
-                    Position.account_id == account.id,
-                    Position.execution_source == "BOT",
-                ).order_by(Position.id.desc()).first()
-                last_bot_volume = last_bot_position[0] if last_bot_position else None
-                open_volumes = [position.volume for position in open_positions]
-                for _ in range(slots):
-                    volume = next_scale_volume(BOT_VOLUME, open_volumes + planned_volumes, last_bot_volume)
-                    if volume is None:
-                        break
-                    planned_volumes.append(volume)
-                    last_bot_volume = volume
-
-            if not planned_volumes:
-                bot.status_message = "Trade skipped: no eligible scale volume"
-                continue
-
+            # Equal lot stack like the reference video (same volume, slightly staggered prices).
+            planned_volumes = [BOT_VOLUME for _ in range(slots)]
             for index, volume in enumerate(planned_volumes):
                 staggered = (
                     execution + (BOT_SCALE_PRICE_STEP * index)
@@ -676,10 +659,10 @@ def process_bot_cycle() -> None:
                 ))
             bot.last_trade_at = now
             total_positions = len(open_positions) + len(planned_volumes)
-            action = "opened initial" if not open_positions else "scaled into"
+            action = "stacked" if not open_positions else "added"
             bot.status_message = (
-                f"Automatically {action} {len(planned_volumes)} {direction} position(s); "
-                f"{total_positions}/5 open [{BOT_LOGIC_VERSION}]"
+                f"Automatically {action} {len(planned_volumes)} equal-lot {direction} "
+                f"position(s); {total_positions}/{BOT_MAX_OPEN_POSITIONS} open [{BOT_LOGIC_VERSION}]"
             )
         db.commit()
     except Exception:

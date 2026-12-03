@@ -18,17 +18,17 @@ from app.trading_bot import (
 
 
 def test_bot_hold_duration_is_stable_per_position_and_within_requested_range():
-    durations = [bot_hold_duration_seconds(position_id, 25, 45) for position_id in range(1, 101)]
+    durations = [bot_hold_duration_seconds(position_id, 4, 12) for position_id in range(1, 101)]
 
-    assert all(25 <= duration <= 45 for duration in durations)
-    assert max(durations) <= 45
+    assert all(4 <= duration <= 12 for duration in durations)
+    assert max(durations) <= 15
     assert len(set(durations)) > 1
-    assert bot_hold_duration_seconds(42, 25, 45) == bot_hold_duration_seconds(42, 25, 45)
-    assert max(bot_hold_duration_seconds(position_id, 25, 60) for position_id in range(1, 40)) <= 45
+    assert bot_hold_duration_seconds(42, 4, 12) == bot_hold_duration_seconds(42, 4, 12)
+    assert max(bot_hold_duration_seconds(position_id, 4, 60) for position_id in range(1, 40)) <= 15
 
 
 def test_position_timeout_handles_timezone_aware_opened_at():
-    opened_at = datetime.now(timezone.utc) - timedelta(seconds=40)
+    opened_at = datetime.now(timezone.utc) - timedelta(seconds=14)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     assert position_exit_reason(
         "BUY",
@@ -38,13 +38,13 @@ def test_position_timeout_handles_timezone_aware_opened_at():
         Decimal("200"),
         opened_at,
         now,
-        timedelta(seconds=30),
-        min_duration=timedelta(seconds=25),
+        timedelta(seconds=10),
+        min_duration=timedelta(seconds=4),
     ) == "timeout"
 
 
 def test_position_hard_cap_closes_even_before_minimum_hold_window_config():
-    opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=46)
+    opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=16)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     assert position_exit_reason(
         "BUY",
@@ -55,12 +55,12 @@ def test_position_hard_cap_closes_even_before_minimum_hold_window_config():
         opened_at,
         now,
         timedelta(seconds=60),
-        min_duration=timedelta(seconds=25),
+        min_duration=timedelta(seconds=4),
     ) == "timeout"
 
 
 def test_position_exits_are_blocked_before_minimum_hold():
-    opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10)
+    opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=2)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     assert position_exit_reason(
         "BUY",
@@ -70,8 +70,8 @@ def test_position_exits_are_blocked_before_minimum_hold():
         Decimal("100"),
         opened_at,
         now,
-        timedelta(seconds=30),
-        min_duration=timedelta(seconds=25),
+        timedelta(seconds=10),
+        min_duration=timedelta(seconds=4),
     ) is None
 
 
@@ -152,8 +152,8 @@ def test_bot_pnl_multiplier_increases_profit_and_halves_loss():
 def test_random_bot_profit_target_stays_within_requested_range():
     targets = [random_bot_profit_target() for _ in range(100)]
 
-    assert all(Decimal("1.00") <= target <= Decimal("4.00") for target in targets)
-    assert all(target * 100 % 5 == 0 for target in targets)
+    assert all(Decimal("0.25") <= target <= Decimal("1.50") for target in targets)
+    assert all(target * 100 % 25 == 0 for target in targets)
 
 
 def test_bot_take_profit_price_maps_to_credited_target_for_buy_and_sell():
@@ -200,13 +200,13 @@ def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_cappe
     assert next_scale_volume(base, [Decimal("0.05")], Decimal("0.05")) is None
 
 
-def test_entry_batch_starts_with_one_then_fills_remaining_slots():
+def test_entry_batch_stacks_three_equal_legs_then_tops_up():
     threshold = Decimal("0.05")
 
-    assert entry_batch_size(Decimal("0.01"), threshold, 0, 5) == 1
-    assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 4
-    assert entry_batch_size(Decimal("0.01"), threshold, 2, 5) == 3
-    assert entry_batch_size(Decimal("0.12"), threshold, 4, 5) == 1
+    assert entry_batch_size(Decimal("0.01"), threshold, 0, 5) == 3
+    assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 2
+    assert entry_batch_size(Decimal("0.01"), threshold, 2, 5) == 1
+    assert entry_batch_size(Decimal("0.12"), threshold, 3, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 5, 5) == 0
 
 

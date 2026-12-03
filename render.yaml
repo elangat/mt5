@@ -16,19 +16,21 @@ services:
       - key: BOT_ADD_COOLDOWN_SECONDS
         value: "0"
       - key: BOT_COOLDOWN_SECONDS
-        value: "3"
+        value: "1"
       - key: BOT_MAX_IDLE_SECONDS
-        value: "20"
+        value: "8"
       - key: BOT_MIN_HOLD_SECONDS
-        value: "25"
+        value: "4"
       - key: BOT_MAX_HOLD_SECONDS
-        value: "45"
+        value: "12"
       - key: DEMO_TICK_INTERVAL_SECONDS
         value: "0.05"
       - key: BOT_TICK_INTERVAL_SECONDS
-        value: "0.35"
+        value: "0.20"
       - key: BOT_SCALE_PRICE_STEP
-        value: "0.03"
+        value: "0.02"
+      - key: BOT_VOLUME
+        value: "0.01"
   - type: web
     name: mt5-web
     runtime: static

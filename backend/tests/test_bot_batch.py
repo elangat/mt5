@@ -9,7 +9,7 @@ from app import main
 from app.models import Base, BotInstance, Position, TradingAccount, User
 
 
-def test_bot_opens_probe_then_scales_lot_sizes_on_good_trend(monkeypatch):
+def test_bot_stacks_equal_lots_then_flips_quickly(monkeypatch):
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -31,7 +31,7 @@ def test_bot_opens_probe_then_scales_lot_sizes_on_good_trend(monkeypatch):
 
     monkeypatch.setattr(main, "db_session", test_sessions)
     monkeypatch.setattr(main, "mid_price", Decimal("3573.30"))
-    monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("20.00"))
+    monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("1.00"))
 
     def set_rising_prices(end_price):
         main.recent_prices.clear()
@@ -61,47 +61,18 @@ def test_bot_opens_probe_then_scales_lot_sizes_on_good_trend(monkeypatch):
         db.close()
 
         monkeypatch.setattr(main, "quote", normal_quote)
-        monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("500.00"))
         main.process_bot_cycle()
         db = test_sessions()
         positions = db.query(Position).filter(
             Position.account_id == account_id,
             Position.status == "OPEN",
         ).order_by(Position.id).all()
-        assert len(positions) == 1
-        assert positions[0].direction == "BUY"
-        assert positions[0].volume == Decimal("0.01")
+        assert len(positions) == 3
+        assert {position.direction for position in positions} == {"BUY"}
+        assert [position.volume for position in positions] == [Decimal("0.01")] * 3
+        assert len({position.entry_price for position in positions}) == 3
         db.close()
 
-        db = test_sessions()
-        bot = db.query(BotInstance).filter(BotInstance.account_id == account_id).one()
-        bot.cooldown_until = None
-        bot.last_trade_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-            seconds=main.BOT_ADD_COOLDOWN_SECONDS + 1
-        )
-        db.commit()
-        db.close()
-
-        main.mid_price = Decimal("3574.50")
-        set_rising_prices(main.mid_price)
-        main.process_bot_cycle()
-        db = test_sessions()
-        positions = db.query(Position).filter(
-            Position.account_id == account_id,
-            Position.status == "OPEN",
-        ).order_by(Position.id).all()
-        assert len(positions) == 5
-        assert [position.volume for position in positions] == [
-            Decimal("0.01"),
-            Decimal("0.02"),
-            Decimal("0.03"),
-            Decimal("0.04"),
-            Decimal("0.05"),
-        ]
-        assert len({position.entry_price for position in positions}) == 5
-        db.close()
-
-        monkeypatch.setattr(main, "random_bot_profit_target", lambda: Decimal("20.00"))
         db = test_sessions()
         for position in db.query(Position).filter(
             Position.account_id == account_id,
@@ -122,12 +93,10 @@ def test_bot_opens_probe_then_scales_lot_sizes_on_good_trend(monkeypatch):
         )
         main.process_bot_cycle()
         db = test_sessions()
-        closed_positions = db.query(Position).filter(
+        assert db.query(Position).filter(
             Position.account_id == account_id,
             Position.status == "CLOSED",
-        ).all()
-        assert len(closed_positions) == 5
-        assert all(position.realized_pnl > 0 for position in closed_positions)
+        ).count() == 3
         assert db.query(Position).filter(
             Position.account_id == account_id,
             Position.status == "OPEN",
@@ -145,8 +114,7 @@ def test_bot_opens_probe_then_scales_lot_sizes_on_good_trend(monkeypatch):
             take_profit=Decimal("3600.00"),
             commission=Decimal("0.01"),
             execution_source="BOT",
-            opened_at=datetime.now(timezone.utc).replace(tzinfo=None)
-            - timedelta(seconds=46),
+            opened_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=16),
         )
         db.add(expired_position)
         db.commit()

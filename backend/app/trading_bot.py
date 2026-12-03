@@ -6,8 +6,10 @@ import random
 
 BOT_PROFIT_MULTIPLIER = Decimal("5")
 BOT_LOSS_MULTIPLIER = Decimal("0.5")
-BOT_ABSOLUTE_MAX_HOLD_SECONDS = 45
-BOT_MIN_ENTRY_BATCH = 1
+# Live-pips reference stacks equal lots and flips them in a few seconds.
+BOT_ABSOLUTE_MAX_HOLD_SECONDS = 15
+BOT_TARGET_BASKET = 3
+BOT_MIN_ENTRY_BATCH = 3
 
 
 def as_naive_utc(value: datetime) -> datetime:
@@ -27,8 +29,8 @@ def held_duration(opened_at: datetime, now: datetime) -> timedelta:
 
 def bot_hold_duration_seconds(
     position_id: int,
-    minimum_seconds: int = 25,
-    maximum_seconds: int = 45,
+    minimum_seconds: int = 4,
+    maximum_seconds: int = 12,
 ) -> int:
     if position_id < 1:
         raise ValueError("position_id must be positive")
@@ -130,8 +132,8 @@ def adjusted_bot_pnl(net_pnl: Decimal) -> Decimal:
 
 
 def random_bot_profit_target() -> Decimal:
-    # Tight credited targets so paper take-profits fill within a few seconds.
-    target_cents = random.randrange(100, 401, 5)
+    # Tiny credited targets so stacked legs bank quickly like the live-pips reference.
+    target_cents = random.randrange(25, 151, 25)
     return Decimal(target_cents) / Decimal("100")
 
 
@@ -204,14 +206,20 @@ def entry_batch_size(
     open_positions: int,
     maximum_positions: int,
     minimum_batch: int = BOT_MIN_ENTRY_BATCH,
+    target_basket: int = BOT_TARGET_BASKET,
 ) -> int:
-    """Start with one 0.01 probe; later cycles fill remaining slots when trend stays good."""
-    del change, minimum_change, minimum_batch
+    """Stack equal-lot legs to ~3 immediately, then optionally top up toward 5."""
+    del change, minimum_change
     maximum_positions = min(max(maximum_positions, 1), 5)
+    target_basket = min(max(target_basket, minimum_batch), maximum_positions)
     slots = max(0, maximum_positions - open_positions)
     if slots == 0:
         return 0
-    return 1 if open_positions == 0 else slots
+    if open_positions == 0:
+        return min(slots, target_basket)
+    if open_positions < target_basket:
+        return min(slots, target_basket - open_positions)
+    return min(slots, 1)
 
 
 def position_exit_reason(
