@@ -1159,7 +1159,7 @@ export default function Home() {
           <button aria-label="Open menu" className="shrink-0 text-[#333333]"><Menu size={25} strokeWidth={2.25} /></button>
           {tab !== "Charts" && <div className={`min-w-0 ${tab === "Trade" ? "leading-[1.15]" : "leading-tight"}`}>
             <p className={`${tab === "Trade" ? "text-[18px] font-bold tracking-[-0.01em] text-[#111]" : "text-[17px]"}`}>{title}</p>
-            {tab === "Trade" && !showBalanceMenu && (
+            {tab === "Trade" && !showBalanceMenu && livePositions.length > 0 && (
               <p className="text-[14px] font-medium tabular-nums text-[#6394d9]">{money(String(floating))} USD</p>
             )}
             {tab === "History" && <p className="text-[15px] text-[#777777]">All symbols</p>}
@@ -1294,34 +1294,47 @@ export default function Home() {
       </header>
 
       {tab === "Trade" && (
-        <div className={showBalanceMenu ? "pointer-events-none select-none" : undefined}>
-          <section className={`border-b border-[#d8d8d8] px-4 pt-1 sm:px-5 ${showBalanceMenu ? "pb-3" : "pb-2"}`}>
-            {(showBalanceMenu
+        <div className={`${livePositions.length === 0 ? "min-h-[calc(100dvh_-_124px)] bg-[#e8e8e8]" : "bg-white"} ${showBalanceMenu ? "pointer-events-none select-none" : ""}`}>
+          <section className={`px-4 pt-1 sm:px-5 ${livePositions.length > 0 ? "border-b border-[#d8d8d8] bg-white pb-2" : "pb-3"}`}>
+            {(livePositions.length > 0
               ? [
-                  ["Balance:", money(account.balance)],
-                  ["Equity:", money(String(liveEquity))],
-                  ["Free margin:", money(String(liveFreeMargin))],
-                ]
-              : [
                   ["Balance:", money(account.balance)],
                   ["Equity:", money(String(liveEquity))],
                   ["Margin:", money(String(liveUsedMargin))],
                   ["Free margin:", money(String(liveFreeMargin))],
                   ["Margin Level (%):", liveMarginLevel == null ? "—" : money(String(liveMarginLevel))],
                 ]
+              : [
+                  ["Balance:", money(account.balance)],
+                  ["Equity:", money(String(liveEquity))],
+                  ["Free margin:", money(String(liveFreeMargin))],
+                ]
             ).map(([label, value]) => (
               <TradeMetricRow key={label} label={label} value={value} />
             ))}
           </section>
 
-          {!showBalanceMenu && (
-            <section>
+          {livePositions.length > 0 && (
+            <section className="bg-white">
               <div className="flex h-12 items-center justify-between bg-[#e6e6e8] px-4 text-[15px] font-semibold text-[#77797d]">
                 <span>Positions</span>
                 <Ellipsis size={23} />
               </div>
               {livePositions.map((position) => (
-                <article key={position.id} className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2">
+                <article
+                  key={position.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Close ${position.symbol} ${position.direction.toLowerCase()} ${position.volume}`}
+                  onClick={() => void closePosition(position.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      void closePosition(position.id);
+                    }
+                  }}
+                  className="flex min-h-[77px] items-center justify-between border-b border-[#d9d9d9] px-4 py-2 active:bg-[#f5f5f5]"
+                >
                   <div className="min-w-0">
                     <p className="text-[16px] font-bold leading-6">
                       {position.symbol}, <span className={position.direction === "BUY" ? "text-[#6498e4]" : "text-[#d7747b]"}>{position.direction.toLowerCase()} {position.volume}</span>
@@ -1330,10 +1343,7 @@ export default function Home() {
                       {formatMtPrice(position.entryPrice)} <span className="text-[#9a9a9a]">↗</span> {formatMtPrice(position.currentPrice)}
                     </p>
                   </div>
-                  <div className="ml-3 flex shrink-0 flex-col items-end gap-1">
-                    <strong className={`text-[18px] tabular-nums ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
-                    <button onClick={() => void closePosition(position.id)} className="text-[11px] text-slate-500">Close</button>
-                  </div>
+                  <strong className={`ml-3 shrink-0 text-[18px] tabular-nums ${Number(position.floatingPnl) >= 0 ? "text-[#6498e4]" : "text-[#d7747b]"}`}>{money(position.floatingPnl)}</strong>
                 </article>
               ))}
             </section>
@@ -1775,10 +1785,10 @@ export default function Home() {
               onClick={() => setTab(name)}
               className={`flex flex-col items-center justify-start gap-[3px] ${active ? "text-[#1976d2]" : "text-[#4a4442]"}`}
             >
-              <span className="relative grid h-6 w-6 place-items-center">
+              <span className={`relative grid h-6 w-6 place-items-center ${name === "Trade" && active ? "rounded-full bg-[#e8f1fb]" : ""}`}>
                 {icon}
               </span>
-              {name === "Trade" ? (
+              {name === "Trade" && livePositions.length > 0 ? (
                 <span className={`rounded-full px-2 py-[2px] text-[11px] font-semibold tabular-nums leading-none ${
                   floating > 0
                     ? "bg-[#e8f1fb] text-[#1976d2]"
