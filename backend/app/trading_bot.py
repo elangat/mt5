@@ -7,7 +7,7 @@ import random
 BOT_PROFIT_MULTIPLIER = Decimal("5")
 BOT_LOSS_MULTIPLIER = Decimal("0.5")
 BOT_ABSOLUTE_MAX_HOLD_SECONDS = 45
-BOT_MIN_ENTRY_BATCH = 3
+BOT_MIN_ENTRY_BATCH = 1
 
 
 def as_naive_utc(value: datetime) -> datetime:
@@ -15,6 +15,14 @@ def as_naive_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value
     return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def held_duration(opened_at: datetime, now: datetime) -> timedelta:
+    """Return non-negative hold age; negative clock skew is treated as expired."""
+    held_for = as_naive_utc(now) - as_naive_utc(opened_at)
+    if held_for.total_seconds() < 0:
+        return timedelta(seconds=BOT_ABSOLUTE_MAX_HOLD_SECONDS)
+    return held_for
 
 
 def bot_hold_duration_seconds(
@@ -27,7 +35,7 @@ def bot_hold_duration_seconds(
     if minimum_seconds < 1 or maximum_seconds < minimum_seconds:
         raise ValueError("hold duration range must be positive and ordered")
     maximum_seconds = min(maximum_seconds, BOT_ABSOLUTE_MAX_HOLD_SECONDS)
-    minimum_seconds = min(minimum_seconds, maximum_seconds)
+    minimum_seconds = min(max(minimum_seconds, 1), maximum_seconds)
 
     # Seeding by position id keeps the pseudo-random timeout fixed across bot cycles.
     return random.Random(position_id).randint(minimum_seconds, maximum_seconds)
@@ -197,16 +205,13 @@ def entry_batch_size(
     maximum_positions: int,
     minimum_batch: int = BOT_MIN_ENTRY_BATCH,
 ) -> int:
-    """Open a full 3-5 leg basket on a fresh signal; fill remaining slots while already in."""
-    del change, minimum_change  # Direction is decided by the caller before sizing the basket.
-    maximum_positions = min(max(maximum_positions, minimum_batch), 5)
+    """Start with one 0.01 probe; later cycles fill remaining slots when trend stays good."""
+    del change, minimum_change, minimum_batch
+    maximum_positions = min(max(maximum_positions, 1), 5)
     slots = max(0, maximum_positions - open_positions)
     if slots == 0:
         return 0
-    if open_positions > 0:
-        return slots
-    # Always fill every free slot on entry so live Trade never shows a lone ticket.
-    return slots
+    return 1 if open_positions == 0 else slots
 
 
 def position_exit_reason(
@@ -220,7 +225,11 @@ def position_exit_reason(
     max_duration: timedelta,
     min_duration: timedelta | None = None,
 ) -> str | None:
-    held_for = as_naive_utc(now) - as_naive_utc(opened_at)
+    held_for = held_duration(opened_at, now)
+    hard_cap = timedelta(seconds=BOT_ABSOLUTE_MAX_HOLD_SECONDS)
+    # Absolute ceiling always wins so live trades cannot linger past 45s.
+    if held_for >= hard_cap or held_for >= max_duration:
+        return "timeout"
     minimum_hold = min_duration or timedelta(0)
     if held_for < minimum_hold:
         return None
@@ -235,7 +244,4 @@ def position_exit_reason(
         or (direction == "SELL" and exit_price <= take_profit)
     ):
         return "take_profit"
-    hard_cap = timedelta(seconds=BOT_ABSOLUTE_MAX_HOLD_SECONDS)
-    if held_for >= min(max_duration, hard_cap):
-        return "timeout"
     return None

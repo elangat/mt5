@@ -25,9 +25,12 @@ from app.trading_bot import (
     as_naive_utc,
     bot_hold_duration_seconds,
     bot_profit_target_price,
+    confirmed_momentum_signal,
     entry_batch_size,
+    held_duration,
     momentum_change,
     momentum_signal,
+    next_scale_volume,
     random_bot_profit_target,
     position_exit_reason,
     trend_confirmed_scalping_signal,
@@ -48,13 +51,11 @@ BOT_ADD_COOLDOWN_SECONDS = int(os.getenv("BOT_ADD_COOLDOWN_SECONDS", "1"))
 BOT_STOP_DISTANCE = Decimal(os.getenv("BOT_STOP_DISTANCE", "0.80"))
 BOT_COOLDOWN_SECONDS = int(os.getenv("BOT_COOLDOWN_SECONDS", "3"))
 BOT_MAX_IDLE_SECONDS = int(os.getenv("BOT_MAX_IDLE_SECONDS", "20"))
-BOT_MIN_HOLD_SECONDS = int(os.getenv("BOT_MIN_HOLD_SECONDS", "25"))
-BOT_MAX_HOLD_SECONDS = int(os.getenv("BOT_MAX_HOLD_SECONDS", "45"))
+# Hard window requested for live paper trading. Ignore stale Render env overrides.
+BOT_MIN_HOLD_SECONDS = 25
+BOT_MAX_HOLD_SECONDS = 45
 BOT_SCALE_PRICE_STEP = Decimal(os.getenv("BOT_SCALE_PRICE_STEP", "0.03"))
-if BOT_MIN_HOLD_SECONDS < 1 or BOT_MAX_HOLD_SECONDS < BOT_MIN_HOLD_SECONDS:
-    raise ValueError("Bot hold duration configuration must be a positive, ordered range")
-if BOT_MAX_HOLD_SECONDS > 45:
-    raise ValueError("Bot hold duration cannot exceed 45 seconds")
+BOT_LOGIC_VERSION = "scale-0.01-then-trend-v2"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
@@ -493,34 +494,37 @@ def process_bot_cycle() -> None:
                 if position.execution_source != "BOT":
                     continue
                 min_hold = timedelta(seconds=BOT_MIN_HOLD_SECONDS)
-                held_for = now - as_naive_utc(position.opened_at)
-                reason = position_exit_reason(
-                    position.direction,
-                    bid,
-                    ask,
-                    position.stop_loss,
-                    position.take_profit,
-                    as_naive_utc(position.opened_at),
-                    now,
-                    timedelta(seconds=bot_hold_duration_seconds(
-                        position.id,
-                        BOT_MIN_HOLD_SECONDS,
-                        BOT_MAX_HOLD_SECONDS,
-                    )),
-                    min_duration=min_hold,
-                )
-                # Keep multi-leg baskets on the chart for the full 25s floor.
-                if reason is None and held_for >= min_hold:
-                    reason = trend_position_exit_reason(
+                held_for = held_duration(position.opened_at, now)
+                try:
+                    reason = position_exit_reason(
                         position.direction,
                         bid,
                         ask,
                         position.stop_loss,
                         position.take_profit,
-                        confirmed_direction,
+                        position.opened_at,
+                        now,
+                        timedelta(seconds=bot_hold_duration_seconds(
+                            position.id,
+                            BOT_MIN_HOLD_SECONDS,
+                            BOT_MAX_HOLD_SECONDS,
+                        )),
+                        min_duration=min_hold,
                     )
-                if reason:
-                    create_virtual_close(db, account, position, reason, bot)
+                    # After the 25s floor, allow trend/TP style exits; 45s hard-cap is inside position_exit_reason.
+                    if reason is None and held_for >= min_hold:
+                        reason = trend_position_exit_reason(
+                            position.direction,
+                            bid,
+                            ask,
+                            position.stop_loss,
+                            position.take_profit,
+                            confirmed_direction,
+                        )
+                    if reason:
+                        create_virtual_close(db, account, position, reason, bot)
+                except Exception:
+                    logger.exception("Failed to evaluate/close bot position %s", position.id)
 
             if not bot.enabled:
                 continue
@@ -602,21 +606,46 @@ def process_bot_cycle() -> None:
                 continue
 
             execution = ask + SLIPPAGE if direction == "BUY" else bid - SLIPPAGE
-            batch_size = entry_batch_size(
+            slots = entry_batch_size(
                 price_change or Decimal("0"),
                 BOT_MIN_MOMENTUM,
                 len(open_positions),
                 BOT_MAX_OPEN_POSITIONS,
             )
-            if batch_size <= 0:
-                bot.status_message = "Trade skipped: no eligible entry"
+            if slots <= 0:
+                bot.status_message = "Trade skipped: basket already full"
                 continue
-            # Equal demonstration lots for every leg. Scaled volumes + live margin checks
-            # previously collapsed the basket to a single ticket on typical demo balances.
-            planned_volumes = [BOT_VOLUME for _ in range(batch_size)]
-            batch_size = len(planned_volumes)
+
+            planned_volumes: list[Decimal] = []
+            if not open_positions:
+                # Probe leg first.
+                planned_volumes = [BOT_VOLUME]
+            else:
+                trend_ok = (
+                    confirmed_direction == direction
+                    or confirmed_momentum_signal(prices, BOT_MIN_MOMENTUM) == direction
+                )
+                if not trend_ok:
+                    bot.status_message = "Waiting: trend must stay aligned before scaling lot sizes"
+                    continue
+                last_bot_position = db.query(Position.volume).filter(
+                    Position.account_id == account.id,
+                    Position.execution_source == "BOT",
+                ).order_by(Position.id.desc()).first()
+                last_bot_volume = last_bot_position[0] if last_bot_position else None
+                open_volumes = [position.volume for position in open_positions]
+                for _ in range(slots):
+                    volume = next_scale_volume(BOT_VOLUME, open_volumes + planned_volumes, last_bot_volume)
+                    if volume is None:
+                        break
+                    planned_volumes.append(volume)
+                    last_bot_volume = volume
+
+            if not planned_volumes:
+                bot.status_message = "Trade skipped: no eligible scale volume"
+                continue
+
             for index, volume in enumerate(planned_volumes):
-                # Stagger entries slightly so scaled trades show live, distinct prices.
                 staggered = (
                     execution + (BOT_SCALE_PRICE_STEP * index)
                     if direction == "BUY"
@@ -643,11 +672,15 @@ def process_bot_cycle() -> None:
                     take_profit=take_profit,
                     commission=commission,
                     execution_source="BOT",
+                    opened_at=now,
                 ))
             bot.last_trade_at = now
-            total_positions = len(open_positions) + batch_size
+            total_positions = len(open_positions) + len(planned_volumes)
             action = "opened initial" if not open_positions else "scaled into"
-            bot.status_message = f"Automatically {action} {batch_size} {direction} position(s); {total_positions}/5 open"
+            bot.status_message = (
+                f"Automatically {action} {len(planned_volumes)} {direction} position(s); "
+                f"{total_positions}/5 open [{BOT_LOGIC_VERSION}]"
+            )
         db.commit()
     except Exception:
         db.rollback()
@@ -702,7 +735,13 @@ def favicon():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "mode": "DEMONSTRATION DATA"}
+    return {
+        "status": "ok",
+        "mode": "DEMONSTRATION DATA",
+        "logicVersion": BOT_LOGIC_VERSION,
+        "holdMinSeconds": BOT_MIN_HOLD_SECONDS,
+        "holdMaxSeconds": BOT_MAX_HOLD_SECONDS,
+    }
 
 
 @app.post("/api/auth/register")
@@ -813,6 +852,10 @@ def bot_status(authorization: str | None = Header(default=None)):
                 Position.execution_source == "BOT",
                 Position.status == "OPEN",
             ).count(),
+            "logicVersion": BOT_LOGIC_VERSION,
+            "holdMinSeconds": BOT_MIN_HOLD_SECONDS,
+            "holdMaxSeconds": BOT_MAX_HOLD_SECONDS,
+            "maxOpenPositions": BOT_MAX_OPEN_POSITIONS,
         }
     finally:
         db.close()

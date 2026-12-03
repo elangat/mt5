@@ -43,6 +43,22 @@ def test_position_timeout_handles_timezone_aware_opened_at():
     ) == "timeout"
 
 
+def test_position_hard_cap_closes_even_before_minimum_hold_window_config():
+    opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=46)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    assert position_exit_reason(
+        "BUY",
+        Decimal("100"),
+        Decimal("100.2"),
+        None,
+        Decimal("200"),
+        opened_at,
+        now,
+        timedelta(seconds=60),
+        min_duration=timedelta(seconds=25),
+    ) == "timeout"
+
+
 def test_position_exits_are_blocked_before_minimum_hold():
     opened_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -184,11 +200,10 @@ def test_scale_volume_increases_even_after_a_larger_position_closes_and_is_cappe
     assert next_scale_volume(base, [Decimal("0.05")], Decimal("0.05")) is None
 
 
-def test_entry_batch_opens_full_basket_of_at_least_three():
+def test_entry_batch_starts_with_one_then_fills_remaining_slots():
     threshold = Decimal("0.05")
 
-    assert entry_batch_size(Decimal("0.01"), threshold, 0, 5) == 5
-    assert entry_batch_size(Decimal("0.12"), threshold, 0, 3) == 3
+    assert entry_batch_size(Decimal("0.01"), threshold, 0, 5) == 1
     assert entry_batch_size(Decimal("0.12"), threshold, 1, 5) == 4
     assert entry_batch_size(Decimal("0.01"), threshold, 2, 5) == 3
     assert entry_batch_size(Decimal("0.12"), threshold, 4, 5) == 1
