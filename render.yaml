@@ -28,9 +28,11 @@ services:
       - key: BOT_MAX_HOLD_SECONDS
         value: "10"
       - key: DEMO_TICK_INTERVAL_SECONDS
-        value: "0.05"
+        value: "0.18"
+      - key: LIVE_XAU_REFRESH_SECONDS
+        value: "5.0"
       - key: BOT_TICK_INTERVAL_SECONDS
-        value: "0.35"
+        value: "0.55"
       - key: BOT_MAX_ACCOUNTS_PER_CYCLE
         value: "20"
       - key: DEMO_ACCOUNT_POOL_SIZE

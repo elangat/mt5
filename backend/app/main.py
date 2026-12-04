@@ -2092,7 +2092,8 @@ def admin_edit_history(
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+    # Keep a few prints buffered so Buy/Sell flashes aren't starved under load.
+    queue: asyncio.Queue = asyncio.Queue(maxsize=4)
     quote_subscribers.append(queue)
     try:
         snapshot = latest_quote_payload or build_quote_payload()
