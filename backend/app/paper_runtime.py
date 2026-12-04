@@ -88,6 +88,10 @@ class PaperRuntime:
         self._lock = threading.RLock()
         self._accounts: dict[int, MemAccount] = {}
         self._id_seq = itertools.count(start=10_000_000)
+        self._close_persist_hook: Callable[[int, dict], None] | None = None
+
+    def set_close_persist_hook(self, hook: Callable[[int, dict], None] | None) -> None:
+        self._close_persist_hook = hook
 
     def reset_account(
         self,
@@ -160,6 +164,15 @@ class PaperRuntime:
                 realized_pnl=realized_pnl,
                 bot_enabled=bot_enabled,
             )
+
+    def hydrate_history(self, account_id: int, items: list[dict]) -> None:
+        """Seed closed-trade history from durable storage when the RAM book is empty."""
+        with self._lock:
+            state = self._accounts.get(account_id)
+            if state is None or state.history:
+                return
+            for item in reversed(items):
+                state.history.appendleft(item)
 
     def get(self, account_id: int) -> MemAccount | None:
         with self._lock:
@@ -241,7 +254,7 @@ class PaperRuntime:
         state.realized_pnl = _money(state.realized_pnl + pnl)
         self._roll_day(state, now)
         state.daily_realized = _money(state.daily_realized + pnl)
-        state.history.appendleft({
+        history_item = {
             "id": position.id,
             "symbol": position.symbol,
             "direction": position.direction,
@@ -252,10 +265,17 @@ class PaperRuntime:
             "netPnl": str(pnl),
             "openedAt": position.opened_at.isoformat(),
             "closedAt": now.isoformat(),
-        })
+        }
+        state.history.appendleft(history_item)
         state.open_positions = [item for item in state.open_positions if item.id != position.id]
         state.bot_status_message = f"Position closed by {reason.replace('_', ' ')}"
         state.dirty = True
+        if self._close_persist_hook is not None:
+            try:
+                self._close_persist_hook(state.account_id, history_item)
+            except Exception:
+                # Persistence is best-effort; never break the trading hot path.
+                pass
 
     def open_bot_legs(
         self,
@@ -463,6 +483,7 @@ class PaperRuntime:
                 ask=ask,
                 contract_size=contract_size,
             ),
+            "history": list(state.history),
             "bot": self.bot_status_payload(
                 state,
                 logic_version=logic_version,

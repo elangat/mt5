@@ -57,6 +57,9 @@ type Quote = {
   dayLow?: string;
   history?: string[];
   timestamp?: string;
+  bidTone?: "up" | "down";
+  askTone?: "up" | "down";
+  tickTone?: "up" | "down";
   quotes?: WatchQuote[];
 };
 type WatchQuote = {
@@ -609,22 +612,47 @@ function MarketChart({
     // Match the reference MT5 chart: teal bullish / coral bearish candles.
     const colors = { upColor: "#2f9f8f", downColor: "#e87466" };
     const now = Math.floor(Date.now() / 1000 / interval) * interval;
-    let price = Number(initialQuote.current.mid) - 5;
+    const liveMid = Number(initialQuote.current.mid);
+    const tickHistory = (initialQuote.current.history || [])
+      .map(Number)
+      .filter((value) => Number.isFinite(value));
+    const seedCount = 90;
     const data: CandlestickData[] = [];
-    for (let index = 59; index >= 0; index--) {
-      const open = price;
-      const drift = Math.sin(index * 0.63) * 0.48 + Math.cos(index * 0.17) * 0.25;
-      const close = open + drift;
-      data.push({
-        time: (now - index * interval) as UTCTimestamp,
-        open,
-        high: Math.max(open, close) + 0.15,
-        low: Math.min(open, close) - 0.15,
-        close,
-      });
-      price = close;
+    // Prefer real tape samples so the chart opens looking like a live terminal, not a sine wave.
+    if (tickHistory.length >= 8) {
+      const source = tickHistory.length >= seedCount
+        ? tickHistory.slice(-seedCount)
+        : [...Array(seedCount - tickHistory.length).fill(tickHistory[0]), ...tickHistory];
+      for (let index = 0; index < seedCount; index++) {
+        const close = source[index] ?? liveMid;
+        const open = index > 0 ? (source[index - 1] ?? close) : close;
+        const body = Math.abs(close - open);
+        const wick = Math.max(0.04, body * 0.35);
+        data.push({
+          time: (now - (seedCount - 1 - index) * interval) as UTCTimestamp,
+          open,
+          high: Math.max(open, close) + wick,
+          low: Math.min(open, close) - wick,
+          close,
+        });
+      }
+    } else {
+      let price = liveMid;
+      for (let index = seedCount - 1; index >= 0; index--) {
+        const open = price;
+        const drift = Math.sin(index * 0.37) * 0.22 + Math.cos(index * 0.11) * 0.12;
+        const close = open + drift;
+        data.push({
+          time: (now - index * interval) as UTCTimestamp,
+          open,
+          high: Math.max(open, close) + 0.08,
+          low: Math.min(open, close) - 0.08,
+          close,
+        });
+        price = close;
+      }
     }
-    const shift = Number(initialQuote.current.mid) - data[data.length - 1].close;
+    const shift = liveMid - data[data.length - 1].close;
     const candles = data.map((candle) => ({
       ...candle,
       open: candle.open + shift,
@@ -757,7 +785,10 @@ function MarketChart({
       lastMaUpdateRef.current = nowMs;
       movingAverageRef.current.setData(movingAverageData(candles));
     }
-    chartRef.current.timeScale().scrollToRealTime();
+    // Only auto-scroll when a new candle bucket opens — scrolling every tick feels jumpy.
+    if (!last || Number(last.time) !== currentTime) {
+      chartRef.current.timeScale().scrollToRealTime();
+    }
   }, [quote, timeframe]);
 
   useEffect(() => {
@@ -835,9 +866,15 @@ export default function Home() {
   const [pendingOrderError, setPendingOrderError] = useState("");
   const [error, setError] = useState("");
   const [quoteDirection, setQuoteDirection] = useState<"up" | "down">("up");
+  const [sellButtonTone, setSellButtonTone] = useState<"up" | "down">("up");
+  const [buyButtonTone, setBuyButtonTone] = useState<"up" | "down">("up");
   const [tickFlash, setTickFlash] = useState(0);
   const previousMid = useRef(Number(quote.mid));
   const previousBid = useRef(Number(quote.bid));
+  const previousAsk = useRef(Number(quote.ask));
+  const sellToneRef = useRef<"up" | "down">("up");
+  const buyToneRef = useRef<"up" | "down">("up");
+  const quoteDirectionRef = useRef<"up" | "down">("up");
   const previousQuoteMids = useRef<Record<string, number>>({});
   const lastTickTones = useRef<Record<string, "up" | "down">>({});
   const [quoteTickTones, setQuoteTickTones] = useState<Record<string, "up" | "down" | "flat">>({});
@@ -854,12 +891,22 @@ export default function Home() {
       return;
     }
     lastQuoteAtRef.current = Date.now();
-    // Flash Buy/Sell on every print (reference MT5): blue=uptick, red=downtick, both buttons together.
-    let nextDirection: "up" | "down" | null = null;
-    if (nextMid > previousMid.current || nextBid > previousBid.current) nextDirection = "up";
-    else if (nextMid < previousMid.current || nextBid < previousBid.current) nextDirection = "down";
+    // Real MT5: SELL tracks bid tone, BUY tracks ask tone (can differ on the same print).
+    const nextSellTone: "up" | "down" =
+      nextQuote.bidTone
+      || (nextBid > previousBid.current ? "up" : nextBid < previousBid.current ? "down" : sellToneRef.current);
+    const nextBuyTone: "up" | "down" =
+      nextQuote.askTone
+      || (nextAsk > previousAsk.current ? "up" : nextAsk < previousAsk.current ? "down" : buyToneRef.current);
+    let nextDirection: "up" | "down" =
+      nextQuote.tickTone
+      || (nextMid > previousMid.current ? "up" : nextMid < previousMid.current ? "down" : quoteDirectionRef.current);
     previousMid.current = nextMid;
     previousBid.current = nextBid;
+    previousAsk.current = nextAsk;
+    sellToneRef.current = nextSellTone;
+    buyToneRef.current = nextBuyTone;
+    quoteDirectionRef.current = nextDirection;
 
     const tones: Record<string, "up" | "down" | "flat"> = {};
     if (Array.isArray(nextQuote.quotes) && nextQuote.quotes.length > 0) {
@@ -868,22 +915,22 @@ export default function Home() {
         const tone = quoteTickTone(previousQuoteMids.current[item.symbol], mid);
         if (tone === "up" || tone === "down") {
           lastTickTones.current[item.symbol] = tone;
-          if (item.symbol === "XAUUSD" && nextDirection == null) nextDirection = tone;
+          if (item.symbol === "XAUUSD") nextDirection = tone;
         }
         tones[item.symbol] = lastTickTones.current[item.symbol] || "up";
         previousQuoteMids.current[item.symbol] = mid;
       }
     }
 
-    // Paint tick color synchronously so Buy/Sell flip in realtime with the feed.
-    if (nextDirection) {
-      lastTickTones.current.XAUUSD = nextDirection;
-      flushSync(() => {
-        setQuoteDirection(nextDirection);
-        setTickFlash((count) => count + 1);
-      });
-    }
-    setQuote(nextQuote);
+    // Paint tick colors synchronously so Buy/Sell flip with every print.
+    lastTickTones.current.XAUUSD = nextDirection;
+    flushSync(() => {
+      setQuoteDirection(nextDirection);
+      setSellButtonTone(nextSellTone);
+      setBuyButtonTone(nextBuyTone);
+      setTickFlash((count) => count + 1);
+      setQuote(nextQuote);
+    });
     if (Object.keys(tones).length > 0) {
       setQuoteTickTones(tones);
       setWatchQuotes(nextQuote.quotes || []);
@@ -918,10 +965,18 @@ export default function Home() {
   }, [applyQuote]);
 
   const refreshInFlight = useRef(false);
+  const pendingRefreshRef = useRef<{ includeHistory?: boolean } | null>(null);
   const lastHistoryAtRef = useRef(0);
 
   const refresh = useCallback(async (options?: { includeHistory?: boolean }) => {
-    if (refreshInFlight.current) return;
+    if (refreshInFlight.current) {
+      // Never drop a close/history refresh behind an in-flight poll.
+      const pending = pendingRefreshRef.current;
+      pendingRefreshRef.current = {
+        includeHistory: Boolean(pending?.includeHistory || options?.includeHistory),
+      };
+      return;
+    }
     refreshInFlight.current = true;
     try {
       const quoteStaleMs = Date.now() - lastQuoteAtRef.current;
@@ -961,6 +1016,11 @@ export default function Home() {
       }
     } finally {
       refreshInFlight.current = false;
+      const pending = pendingRefreshRef.current;
+      if (pending) {
+        pendingRefreshRef.current = null;
+        void refresh(pending);
+      }
     }
   }, [authenticatedFetch, invalidateSession, pullHttpQuotes, token]);
 
@@ -1047,11 +1107,17 @@ export default function Home() {
             if (message.type === "account_snapshot" && message.account && message.positions) {
               setAccount(message.account);
               setPositions(message.positions);
+              if (Array.isArray((message as { history?: Trade[] }).history)) {
+                setHistory((message as { history: Trade[] }).history);
+                lastHistoryAtRef.current = Date.now();
+              } else {
+                void refresh({ includeHistory: true });
+              }
               refreshFailureLogged.current = false;
               return;
             }
             if (message.type === "account_updated" || message.type === "account_snapshot") {
-              void refresh();
+              void refresh({ includeHistory: true });
             }
           } catch (reason) {
             console.warn("Could not read the account synchronization event.", reason);
@@ -1174,7 +1240,15 @@ export default function Home() {
     try {
       const response = await authenticatedFetch(`/api/positions/${id}/close`, { method: "POST" });
       if (!response.ok) throw new Error("Position close was rejected.");
-      await refresh();
+      const payload = await response.json().catch(() => null) as { historyItem?: Trade } | null;
+      if (payload?.historyItem) {
+        setHistory((prev) => {
+          if (prev.some((item) => item.id === payload.historyItem!.id)) return prev;
+          return [payload.historyItem!, ...prev];
+        });
+        lastHistoryAtRef.current = Date.now();
+      }
+      await refresh({ includeHistory: true });
     } catch {
       setError("Unable to close the position. Please try again.");
     }
@@ -1350,8 +1424,9 @@ export default function Home() {
         ? quoteTickTones[chartSymbol]
         : quoteDirection)
   );
-  // Both market buttons flash together: blue on upticks, red on downticks (reference MT5).
-  const marketButtonColor = chartTone === "down" ? "bg-[#f75c4a]" : "bg-[#2587ff]";
+  // Real MT5: SELL follows bid tone, BUY follows ask tone (blue=up, red=down).
+  const sellButtonBg = sellButtonTone === "down" ? "#f75c4a" : "#2587ff";
+  const buyButtonBg = buyButtonTone === "down" ? "#f75c4a" : "#2587ff";
   const pendingPriceIsValid = pendingDirection === "BUY"
     ? Number(pendingLimitPrice) < Number(quote.ask)
     : Number(pendingLimitPrice) > Number(quote.bid);
@@ -1645,7 +1720,8 @@ export default function Home() {
             <button
               aria-label={`Instant Sell at ${Number(chartQuote.bid).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("SELL"); }}
-              className={`flex flex-col justify-center gap-0.5 px-2 py-1 text-left text-white ${marketButtonColor}`}
+              className="market-tick-btn flex flex-col justify-center gap-0.5 px-2 py-1 text-left text-white"
+              style={{ backgroundColor: sellButtonBg }}
             >
               <span className="text-[11px] font-medium leading-none">SELL</span>
               <MarketTickPrice value={chartQuote.bid} digits={chartWatch?.digits ?? 2} />
@@ -1658,7 +1734,8 @@ export default function Home() {
             <button
               aria-label={`Instant Buy at ${Number(chartQuote.ask).toFixed(chartWatch?.digits ?? 2)}`}
               onClick={() => { if (chartSymbol === "XAUUSD") void trade("BUY"); }}
-              className={`flex flex-col items-end justify-center gap-0.5 px-2 py-1 text-right text-white ${marketButtonColor}`}
+              className="market-tick-btn flex flex-col items-end justify-center gap-0.5 px-2 py-1 text-right text-white"
+              style={{ backgroundColor: buyButtonBg }}
             >
               <span className="text-[11px] font-medium leading-none">BUY</span>
               <MarketTickPrice value={chartQuote.ask} digits={chartWatch?.digits ?? 2} />
@@ -2070,7 +2147,10 @@ export default function Home() {
           return (
             <button
               key={name}
-              onClick={() => setTab(name)}
+              onClick={() => {
+                setTab(name);
+                if (name === "History") void refresh({ includeHistory: true });
+              }}
               className={`flex flex-col items-center justify-start gap-[3px] ${active ? "text-[#1976d2]" : "text-[#4a4442]"}`}
             >
               <span className={`relative grid h-6 w-6 place-items-center ${name === "Trade" && active ? "rounded-full bg-[#e8f1fb]" : ""}`}>

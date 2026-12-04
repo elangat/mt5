@@ -68,16 +68,16 @@ BOT_LOGIC_VERSION = "live-pips-instant-v8.1-memory"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-# Retail-terminal cadence: follow live gold with natural spacing (not counter-style spam).
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.45"))
+# Retail terminal cadence (~5–6 prints/sec) so Buy/Sell colors and M1 candles feel live.
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.18"))
 # Memory bot can tick faster — it no longer contends with Supabase on every cycle.
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.75"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.55"))
 LIVE_XAU_SYMBOL = os.getenv("LIVE_XAU_SYMBOL", "PAXGUSDT")
 LIVE_XAU_URL = os.getenv(
     "LIVE_XAU_URL",
     f"https://api.binance.com/api/v3/ticker/bookTicker?symbol={LIVE_XAU_SYMBOL}",
 )
-LIVE_XAU_REFRESH_SECONDS = float(os.getenv("LIVE_XAU_REFRESH_SECONDS", "2.0"))
+LIVE_XAU_REFRESH_SECONDS = float(os.getenv("LIVE_XAU_REFRESH_SECONDS", "5.0"))
 PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.5"))
 BOT_ACTIVE_ACCOUNT_TTL_SECONDS = float(os.getenv("BOT_ACTIVE_ACCOUNT_TTL_SECONDS", "300"))
 BOT_MAX_ACCOUNTS_PER_CYCLE = min(max(int(os.getenv("BOT_MAX_ACCOUNTS_PER_CYCLE", "20")), 1), 40)
@@ -144,11 +144,16 @@ MARKET_SPECS: dict[str, dict] = {
 market_books: dict[str, dict] = {
     symbol: {
         "mid": spec["mid"],
+        "bid": spec["mid"] - spec["spread"] / 2,
+        "ask": spec["mid"] + spec["spread"] / 2,
         "day_open": spec["mid"],
         "day_high": spec["mid"],
         "day_low": spec["mid"],
         "direction": 1,
-        "history": deque([spec["mid"]] * 24, maxlen=48),
+        "bid_tone": "up",
+        "ask_tone": "up",
+        "tick_tone": "up",
+        "history": deque([spec["mid"]] * 90, maxlen=180),
     }
     for symbol, spec in MARKET_SPECS.items()
 }
@@ -369,11 +374,13 @@ def quote_for(symbol: str = "XAUUSD") -> dict:
     spec = MARKET_SPECS[symbol]
     book = market_books[symbol]
     mid = book["mid"] if symbol != "XAUUSD" else mid_price
-    spread = spec["spread"]
     digits = int(spec["digits"])
     pip = spec["pip"]
-    bid = _quantize_price(mid - spread / 2, digits)
-    ask = _quantize_price(mid + spread / 2, digits)
+    bid = _quantize_price(Decimal(book.get("bid", mid - spec["spread"] / 2)), digits)
+    ask = _quantize_price(Decimal(book.get("ask", mid + spec["spread"] / 2)), digits)
+    if ask <= bid:
+        ask = _quantize_price(bid + pip, digits)
+    spread = ask - bid
     change_pct = ((mid - book["day_open"]) / book["day_open"]) * Decimal("100")
     spread_points = int((spread / pip).to_integral_value(rounding=ROUND_HALF_UP))
     history = [str(_quantize_price(price, digits)) for price in book["history"]]
@@ -389,6 +396,9 @@ def quote_for(symbol: str = "XAUUSD") -> dict:
         "dayHigh": str(_quantize_price(book["day_high"], digits)),
         "dayLow": str(_quantize_price(book["day_low"], digits)),
         "history": history,
+        "bidTone": book.get("bid_tone", "up"),
+        "askTone": book.get("ask_tone", "up"),
+        "tickTone": book.get("tick_tone", "up"),
         "provider": "DEMONSTRATION",
         "mode": "DEMONSTRATION DATA",
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -431,31 +441,32 @@ def fetch_live_xau_mid(force: bool = False) -> Decimal | None:
 
 
 def tick_market_books() -> None:
-    """Advance books with retail-terminal cadence; XAUUSD tracks live gold + micro noise."""
+    """Advance books like a retail terminal: frequent 1-pip prints + independent bid/ask tones."""
     global mid_price
     live_gold = fetch_live_xau_mid()
     for symbol, spec in MARKET_SPECS.items():
         book = market_books[symbol]
         pip = spec["pip"]
         digits = int(spec["digits"])
+        half_spread = spec["spread"] / Decimal("2")
         roll = random.random()
         if symbol == "XAUUSD":
-            # Real gold: mostly quiet / 1-pip prints, occasional 2–4 pip bursts — not a counter.
-            if roll < 0.42:
+            # Real MT5 gold tape: nearly every print moves 1 pip; rare 2–3 pip bursts.
+            if roll < 0.06:
                 steps = 0
             elif roll < 0.82:
                 steps = 1
             elif roll < 0.95:
                 steps = 2
             else:
-                steps = random.randint(3, 4)
-            flip_chance = 0.035
+                steps = 3
+            flip_chance = 0.055
         else:
-            if roll < 0.18:
+            if roll < 0.14:
                 steps = 0
-            elif roll < 0.84:
+            elif roll < 0.86:
                 steps = 1
-            elif roll < 0.96:
+            elif roll < 0.97:
                 steps = 2
             else:
                 steps = 3
@@ -464,16 +475,75 @@ def tick_market_books() -> None:
             book["direction"] *= -1
         delta = pip * steps * book["direction"]
         if symbol == "XAUUSD" and live_gold is not None:
-            # Blend toward the live gold mid so path follows the market, not a RNG runaway.
-            pull = (live_gold - book["mid"]) * Decimal("0.22")
+            gap = live_gold - book["mid"]
+            # Drift toward live gold at most 1–2 pips/tick so candles never jump.
+            raw_pull = gap * Decimal("0.004")
+            max_pull = pip * (Decimal("2") if abs(gap) > pip * 40 else Decimal("1"))
+            if raw_pull > max_pull:
+                pull = max_pull
+            elif raw_pull < -max_pull:
+                pull = -max_pull
+            else:
+                pull = raw_pull
+            # Wide band — hard clamps caused visible snaps when the live anchor refreshed.
             floor = live_gold * Decimal("0.985")
+            ceiling = live_gold * Decimal("1.015")
         else:
             pull = (spec["mid"] - book["mid"]) * Decimal("0.0025")
             floor = spec["mid"] * Decimal("0.5")
-        next_mid = _quantize_price(max(floor, book["mid"] + delta + pull), digits)
+            ceiling = spec["mid"] * Decimal("1.5")
+        next_mid = _quantize_price(min(ceiling, max(floor, book["mid"] + delta + pull)), digits)
+        prev_bid = Decimal(book.get("bid", next_mid - half_spread))
+        prev_ask = Decimal(book.get("ask", next_mid + half_spread))
+        # Independent bid/ask micro-moves so SELL/BUY can flash different colors on the same print.
+        # Bias toward a real 1-pip change on at least one side every tick (MT5 retail feel).
+        bid_roll = random.random()
+        ask_roll = random.random()
+        if bid_roll < 0.42:
+            bid_jitter = pip * book["direction"]
+        elif bid_roll < 0.58:
+            bid_jitter = -pip * book["direction"]
+        else:
+            bid_jitter = Decimal("0")
+        if ask_roll < 0.42:
+            ask_jitter = pip * book["direction"]
+        elif ask_roll < 0.58:
+            ask_jitter = -pip * book["direction"]
+        else:
+            ask_jitter = Decimal("0")
+        if bid_jitter == 0 and ask_jitter == 0 and steps == 0:
+            # Flat mid still needs a button flash — nudge one side.
+            if random.random() < 0.5:
+                bid_jitter = pip * book["direction"]
+            else:
+                ask_jitter = pip * book["direction"]
+        next_bid = _quantize_price(next_mid - half_spread + bid_jitter, digits)
+        next_ask = _quantize_price(next_mid + half_spread + ask_jitter, digits)
+        if next_ask <= next_bid:
+            next_ask = _quantize_price(next_bid + pip, digits)
+        if next_bid > prev_bid:
+            book["bid_tone"] = "up"
+        elif next_bid < prev_bid:
+            book["bid_tone"] = "down"
+        elif steps > 0 or bid_jitter != 0:
+            book["bid_tone"] = "up" if book["direction"] > 0 else "down"
+        if next_ask > prev_ask:
+            book["ask_tone"] = "up"
+        elif next_ask < prev_ask:
+            book["ask_tone"] = "down"
+        elif steps > 0 or ask_jitter != 0:
+            book["ask_tone"] = "up" if book["direction"] > 0 else "down"
+        if next_mid > book["mid"]:
+            book["tick_tone"] = "up"
+        elif next_mid < book["mid"]:
+            book["tick_tone"] = "down"
+        else:
+            book["tick_tone"] = "up" if book["direction"] > 0 else "down"
         book["mid"] = next_mid
-        book["day_high"] = max(book["day_high"], next_mid)
-        book["day_low"] = min(book["day_low"], next_mid)
+        book["bid"] = next_bid
+        book["ask"] = next_ask
+        book["day_high"] = max(book["day_high"], next_ask)
+        book["day_low"] = min(book["day_low"], next_bid)
         book["history"].append(next_mid)
         if symbol == "XAUUSD":
             mid_price = next_mid
@@ -549,6 +619,103 @@ def notify_account_changed(account_id: int) -> None:
     loop.call_soon_threadsafe(publish)
 
 
+def closed_position_history_item(position: Position) -> dict:
+    return {
+        "id": position.id,
+        "symbol": position.symbol,
+        "direction": position.direction,
+        "volume": str(position.volume),
+        "entryPrice": str(position.entry_price),
+        "exitPrice": str(position.exit_price) if position.exit_price is not None else None,
+        "commission": str(position.commission),
+        "netPnl": str(position.realized_pnl),
+        "openedAt": position.opened_at.isoformat() if position.opened_at else None,
+        "closedAt": position.closed_at.isoformat() if position.closed_at else None,
+    }
+
+
+def load_closed_history(account_id: int, *, limit: int = 100) -> list[dict]:
+    """Durable closed positions for History tab (survives process restarts)."""
+    if account_id >= 5_000_000:
+        return []
+    db = db_session()
+    try:
+        rows = (
+            db.query(Position)
+            .filter(Position.account_id == account_id, Position.status == "CLOSED")
+            .order_by(Position.closed_at.desc(), Position.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [closed_position_history_item(row) for row in rows]
+    except Exception:
+        logger.exception("Failed loading closed history for account %s", account_id)
+        return []
+    finally:
+        db.close()
+
+
+def persist_closed_history_item(account_id: int, item: dict) -> None:
+    """Best-effort write of a memory close into simulated_positions so History survives restarts.
+
+    Does not mutate TradingAccount.balance — the memory book is the live source of truth.
+    """
+    if account_id >= 5_000_000:
+        return
+    try:
+        position_id = int(item["id"])
+    except (KeyError, TypeError, ValueError):
+        return
+    db = db_session()
+    try:
+        existing = db.get(Position, position_id)
+        if existing is not None:
+            existing.status = "CLOSED"
+            existing.exit_price = Decimal(str(item.get("exitPrice") or existing.exit_price or "0"))
+            existing.realized_pnl = Decimal(str(item.get("netPnl") or existing.realized_pnl or "0"))
+            existing.commission = Decimal(str(item.get("commission") or existing.commission or "0"))
+            if item.get("closedAt"):
+                existing.closed_at = datetime.fromisoformat(item["closedAt"])
+            db.commit()
+            return
+        opened_at = datetime.fromisoformat(item["openedAt"]) if item.get("openedAt") else utc_now_naive()
+        closed_at = datetime.fromisoformat(item["closedAt"]) if item.get("closedAt") else utc_now_naive()
+        db.add(Position(
+            id=position_id,
+            account_id=account_id,
+            symbol=str(item.get("symbol") or "XAUUSD"),
+            direction=str(item.get("direction") or "BUY"),
+            volume=Decimal(str(item.get("volume") or "0.01")),
+            entry_price=Decimal(str(item.get("entryPrice") or "0")),
+            exit_price=Decimal(str(item.get("exitPrice") or "0")),
+            status="CLOSED",
+            execution_source="BOT" if position_id >= 10_000_000 else "MANUAL",
+            realized_pnl=Decimal(str(item.get("netPnl") or "0")),
+            commission=Decimal(str(item.get("commission") or "0")),
+            opened_at=opened_at,
+            closed_at=closed_at,
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed persisting closed history item %s for account %s", item.get("id"), account_id)
+    finally:
+        db.close()
+
+
+def schedule_persist_closed(account_id: int, item: dict | None) -> None:
+    if not item:
+        return
+    try:
+        _db_worker_executor.submit(persist_closed_history_item, account_id, item)
+    except Exception:
+        logger.exception("Could not schedule closed-history persistence")
+
+
+# Persist every memory close (manual + bot) so History survives deploys/restarts.
+paper_runtime.set_close_persist_hook(schedule_persist_closed)
+
+
 def ensure_memory_account(
     account: TradingAccount,
     user: User,
@@ -557,7 +724,7 @@ def ensure_memory_account(
     reset: bool = False,
 ):
     if reset:
-        return paper_runtime.reset_account(
+        state = paper_runtime.reset_account(
             account_id=account.id,
             user_id=user.id,
             email=user.email,
@@ -565,14 +732,18 @@ def ensure_memory_account(
             realized_pnl=account.realized_pnl,
             bot_enabled=bot_enabled,
         )
-    return paper_runtime.ensure_account(
-        account_id=account.id,
-        user_id=user.id,
-        email=user.email,
-        balance=account.balance,
-        realized_pnl=account.realized_pnl,
-        bot_enabled=bot_enabled,
-    )
+    else:
+        state = paper_runtime.ensure_account(
+            account_id=account.id,
+            user_id=user.id,
+            email=user.email,
+            balance=account.balance,
+            realized_pnl=account.realized_pnl,
+            bot_enabled=bot_enabled,
+        )
+    if not state.history:
+        paper_runtime.hydrate_history(state.account_id, load_closed_history(state.account_id))
+    return state
 
 
 def account_event_signatures(account_ids: list[int]) -> dict[int, tuple[int, int, str]]:
@@ -1705,11 +1876,13 @@ def close_position(position_id: int, authorization: str | None = Header(default=
     if not closed:
         raise HTTPException(status_code=404, detail="Position not found")
     history_item = state.history[0] if state.history else None
+    schedule_persist_closed(state.account_id, history_item)
     notify_account_changed(state.account_id)
     return {
         "status": "closed",
         "exitPrice": history_item["exitPrice"] if history_item else None,
         "netPnl": history_item["netPnl"] if history_item else "0.00",
+        "historyItem": history_item,
     }
 
 
@@ -1718,6 +1891,8 @@ def history(authorization: str | None = Header(default=None)):
     user = current_user(authorization)
     state = _memory_state_for_user(user)
     mark_account_active(state.account_id)
+    if not state.history:
+        paper_runtime.hydrate_history(state.account_id, load_closed_history(state.account_id))
     return list(state.history)
 
 

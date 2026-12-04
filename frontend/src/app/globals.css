@@ -89,3 +89,9 @@ img[src^="/icons/"] {
   user-select: none;
   -webkit-user-drag: none;
 }
+
+/* Instant MT5-style Buy/Sell flash — no laggy color tween */
+.market-tick-btn {
+  transition: background-color 40ms linear;
+  will-change: background-color;
+}
