@@ -68,7 +68,7 @@ class MemAccount:
     user_id: int
     email: str
     currency: str = "USD"
-    balance: Decimal = Decimal("10000.00")
+    balance: Decimal = Decimal("500.00")
     realized_pnl: Decimal = Decimal("0.00")
     bot_enabled: bool = True
     bot_strategy: str = "Trend-following demo"
@@ -95,7 +95,7 @@ class PaperRuntime:
         account_id: int,
         user_id: int,
         email: str,
-        balance: Decimal = Decimal("10000.00"),
+        balance: Decimal = Decimal("500.00"),
         realized_pnl: Decimal = Decimal("0.00"),
         bot_enabled: bool = True,
     ) -> MemAccount:
@@ -110,6 +110,30 @@ class PaperRuntime:
                 daily_day=_utc_now().date().isoformat(),
             )
             self._accounts[account_id] = state
+            return state
+
+    def set_cash_balance(self, account_id: int, balance: Decimal) -> MemAccount | None:
+        """Force the live paper cash balance (used by broker ledger sync)."""
+        with self._lock:
+            state = self._accounts.get(account_id)
+            if state is None:
+                return None
+            state.balance = _money(balance)
+            state.dirty = True
+            state.last_touch = time.monotonic()
+            return state
+
+    def apply_cash_delta(self, account_id: int, delta: Decimal) -> MemAccount | None:
+        with self._lock:
+            state = self._accounts.get(account_id)
+            if state is None:
+                return None
+            next_balance = _money(state.balance + delta)
+            if next_balance < 0:
+                raise ValueError("Insufficient account balance")
+            state.balance = next_balance
+            state.dirty = True
+            state.last_touch = time.monotonic()
             return state
 
     def ensure_account(

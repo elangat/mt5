@@ -68,10 +68,16 @@ BOT_LOGIC_VERSION = "live-pips-instant-v8.1-memory"
 if BOT_COOLDOWN_SECONDS > BOT_MAX_IDLE_SECONDS:
     raise ValueError("Bot re-entry cooldown cannot exceed the maximum idle window")
 BOT_DAILY_LOSS_PERCENT = Decimal(os.getenv("BOT_DAILY_LOSS_PERCENT", "0.01"))
-# Match reference MT5 feel: dense gold prints so Buy/Sell colors flip in realtime.
-DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.05"))
+# Retail-terminal cadence: follow live gold with natural spacing (not counter-style spam).
+DEMO_TICK_INTERVAL_SECONDS = float(os.getenv("DEMO_TICK_INTERVAL_SECONDS", "0.45"))
 # Memory bot can tick faster — it no longer contends with Supabase on every cycle.
-BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.35"))
+BOT_TICK_INTERVAL_SECONDS = float(os.getenv("BOT_TICK_INTERVAL_SECONDS", "0.75"))
+LIVE_XAU_SYMBOL = os.getenv("LIVE_XAU_SYMBOL", "PAXGUSDT")
+LIVE_XAU_URL = os.getenv(
+    "LIVE_XAU_URL",
+    f"https://api.binance.com/api/v3/ticker/bookTicker?symbol={LIVE_XAU_SYMBOL}",
+)
+LIVE_XAU_REFRESH_SECONDS = float(os.getenv("LIVE_XAU_REFRESH_SECONDS", "2.0"))
 PENDING_ORDER_INTERVAL_SECONDS = float(os.getenv("PENDING_ORDER_INTERVAL_SECONDS", "1.5"))
 BOT_ACTIVE_ACCOUNT_TTL_SECONDS = float(os.getenv("BOT_ACTIVE_ACCOUNT_TTL_SECONDS", "300"))
 BOT_MAX_ACCOUNTS_PER_CYCLE = min(max(int(os.getenv("BOT_MAX_ACCOUNTS_PER_CYCLE", "20")), 1), 40)
@@ -117,6 +123,8 @@ app.add_middleware(
 )
 
 mid_price = Decimal("3573.48")
+live_xau_anchor: Decimal | None = None
+live_xau_fetched_at = 0.0
 recent_prices: deque[Decimal] = deque(maxlen=30)
 
 # Major FX (+ gold) demonstration books. XAUUSD stays the paper-trading symbol.
@@ -180,6 +188,11 @@ class AccountTransactionRequest(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=20, decimal_places=2)
     idempotency_key: str = Field(min_length=8, max_length=128)
     reason: str = Field(default="", max_length=500)
+
+
+class SetBalanceRequest(BaseModel):
+    balance: Decimal = Field(ge=0, max_digits=20, decimal_places=2)
+    reason: str = Field(default="Broker ledger sync", max_length=500)
 
 
 class BotControlRequest(BaseModel):
@@ -392,46 +405,72 @@ def all_quotes() -> list[dict]:
     return [quote_for(symbol) for symbol in MARKET_SPECS]
 
 
+def fetch_live_xau_mid(force: bool = False) -> Decimal | None:
+    """Pull a live gold mid (PAXG/USDT proxy) so XAUUSD tracks real market movement."""
+    global live_xau_anchor, live_xau_fetched_at
+    now = time.time()
+    if not force and live_xau_anchor is not None and (now - live_xau_fetched_at) < LIVE_XAU_REFRESH_SECONDS:
+        return live_xau_anchor
+    try:
+        import httpx
+
+        response = httpx.get(LIVE_XAU_URL, timeout=2.5)
+        response.raise_for_status()
+        payload = response.json()
+        bid = Decimal(str(payload.get("bidPrice") or payload.get("price")))
+        ask = Decimal(str(payload.get("askPrice") or payload.get("price") or bid))
+        mid = _quantize_price((bid + ask) / Decimal("2"), 2)
+        if mid > 0:
+            live_xau_anchor = mid
+            live_xau_fetched_at = now
+            MARKET_SPECS["XAUUSD"]["mid"] = mid
+            return mid
+    except Exception:
+        logger.debug("Live XAU anchor unavailable; continuing with local book", exc_info=True)
+    return live_xau_anchor
+
+
 def tick_market_books() -> None:
-    """Advance each book in discrete pip/point steps like a normal trading terminal."""
+    """Advance books with retail-terminal cadence; XAUUSD tracks live gold + micro noise."""
     global mid_price
+    live_gold = fetch_live_xau_mid()
     for symbol, spec in MARKET_SPECS.items():
         book = market_books[symbol]
         pip = spec["pip"]
         digits = int(spec["digits"])
-        # Gold almost always prints at least one pip so 0.01-lot PnL decimals keep rolling.
         roll = random.random()
         if symbol == "XAUUSD":
-            # Almost every print moves so button colors and last candle keep flashing.
-            if roll < 0.03:
-                steps = 0
-            elif roll < 0.70:
-                steps = 1
-            elif roll < 0.90:
-                steps = 2
-            else:
-                steps = 3
-            flip_chance = 0.09
-        else:
-            if roll < 0.08:
+            # Real gold: mostly quiet / 1-pip prints, occasional 2–4 pip bursts — not a counter.
+            if roll < 0.42:
                 steps = 0
             elif roll < 0.82:
                 steps = 1
             elif roll < 0.95:
                 steps = 2
             else:
+                steps = random.randint(3, 4)
+            flip_chance = 0.035
+        else:
+            if roll < 0.18:
+                steps = 0
+            elif roll < 0.84:
+                steps = 1
+            elif roll < 0.96:
+                steps = 2
+            else:
                 steps = 3
-            flip_chance = 0.045
-        # Persist direction most of the time so prices drift smoothly instead of flicker.
+            flip_chance = 0.04
         if random.random() < flip_chance:
             book["direction"] *= -1
         delta = pip * steps * book["direction"]
-        # Mild pull toward the session open so books don't runaway.
-        pull = (spec["mid"] - book["mid"]) * Decimal("0.0025")
-        next_mid = _quantize_price(
-            max(spec["mid"] * Decimal("0.5"), book["mid"] + delta + pull),
-            digits,
-        )
+        if symbol == "XAUUSD" and live_gold is not None:
+            # Blend toward the live gold mid so path follows the market, not a RNG runaway.
+            pull = (live_gold - book["mid"]) * Decimal("0.22")
+            floor = live_gold * Decimal("0.985")
+        else:
+            pull = (spec["mid"] - book["mid"]) * Decimal("0.0025")
+            floor = spec["mid"] * Decimal("0.5")
+        next_mid = _quantize_price(max(floor, book["mid"] + delta + pull), digits)
         book["mid"] = next_mid
         book["day_high"] = max(book["day_high"], next_mid)
         book["day_low"] = min(book["day_low"], next_mid)
@@ -917,7 +956,7 @@ def _create_ephemeral_demo_session() -> dict:
         account_id=user_id,
         user_id=user_id,
         email=email,
-        balance=Decimal("10000.00"),
+        balance=Decimal("500.00"),
         realized_pnl=Decimal("0.00"),
         bot_enabled=True,
     )
@@ -938,7 +977,7 @@ def _create_paper_account(*, email: str, password: str, name: str, reset_memory:
                 bot.enabled = True
                 bot.cooldown_until = None
             if reset_memory:
-                account.balance = Decimal("10000.00")
+                account.balance = Decimal("500.00")
                 account.realized_pnl = Decimal("0.00")
             db.commit()
             return _activate_paper_session(existing, account, reset_memory=reset_memory)
@@ -951,7 +990,7 @@ def _create_paper_account(*, email: str, password: str, name: str, reset_memory:
         )
         db.add(user)
         db.flush()
-        account = TradingAccount(user_id=user.id, balance=Decimal("10000"), realized_pnl=Decimal("0"))
+        account = TradingAccount(user_id=user.id, balance=Decimal("500"), realized_pnl=Decimal("0"))
         db.add(account)
         db.flush()
         db.add(BotInstance(account_id=account.id, enabled=True))
@@ -994,7 +1033,7 @@ def _acquire_demo_session() -> dict:
                 bot.enabled = True
                 bot.cooldown_until = None
                 bot.status_message = "Running in paper mode"
-            account.balance = Decimal("10000.00")
+            account.balance = Decimal("500.00")
             account.realized_pnl = Decimal("0.00")
             db.commit()
             return _activate_paper_session(user, account, reset_memory=True)
@@ -1007,7 +1046,7 @@ def _acquire_demo_session() -> dict:
             else:
                 bot.enabled = True
                 bot.cooldown_until = None
-            account.balance = Decimal("10000.00")
+            account.balance = Decimal("500.00")
             account.realized_pnl = Decimal("0.00")
             db.commit()
             return _activate_paper_session(user, account, reset_memory=True)
@@ -1266,6 +1305,8 @@ def create_account_transaction(
         account_id = account.id
         db.commit()
         db.refresh(entry)
+        # Keep the live paper book (what the trading app displays) in sync with ledger cash.
+        paper_runtime.set_cash_balance(account_id, next_balance)
         result = {
             "id": entry.id,
             "status": "completed",
@@ -1281,6 +1322,65 @@ def create_account_transaction(
         db.close()
     notify_account_changed(account_id)
     return result
+
+
+@app.post("/api/account/set-balance")
+def set_account_balance(
+    request: SetBalanceRequest,
+    authorization: str | None = Header(default=None),
+):
+    """Force live trading cash to an absolute balance (broker → trading sync)."""
+    user = current_user(authorization)
+    target = money_value(request.balance)
+    state = _memory_state_for_user(user)
+    mark_account_active(state.account_id)
+
+    db = db_session()
+    try:
+        account = db.query(TradingAccount).filter(TradingAccount.user_id == user.id).with_for_update().one()
+        current = money_value(account.balance)
+        delta = money_value(target - current)
+        account.balance = target
+        if delta != 0:
+            key = f"set-balance-{account.id}-{uuid4().hex}"
+            db.add(LedgerEntry(
+                account_id=account.id,
+                transaction_type="BROKER BALANCE SYNC",
+                amount=delta,
+                balance_after=target,
+                idempotency_key=key,
+            ))
+            db.add(AccountAuditEntry(
+                account_id=account.id,
+                action="BROKER BALANCE SYNC",
+                idempotency_key=key,
+                details=json.dumps({
+                    "from": str(current),
+                    "to": str(target),
+                    "amount": str(delta),
+                    "reason": request.reason.strip(),
+                }, sort_keys=True),
+            ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+    paper_runtime.set_cash_balance(state.account_id, target)
+    notify_account_changed(state.account_id)
+    current_quote = quote()
+    return paper_runtime.account_payload(
+        paper_runtime.get(state.account_id) or state,
+        bid=Decimal(current_quote["bid"]),
+        ask=Decimal(current_quote["ask"]),
+        mid=Decimal(current_quote["mid"]),
+        contract_size=CONTRACT_SIZE,
+        margin_rate=MARGIN_RATE,
+        role=user.role,
+        created_at=user.created_at.isoformat() if getattr(user, "created_at", None) else None,
+    )
 
 
 @app.get("/api/bot/status")
@@ -1324,7 +1424,7 @@ def bot_hard_reset(authorization: str | None = Header(default=None)):
         account_id=state.account_id,
         user_id=user.id,
         email=user.email,
-        balance=Decimal("10000.00"),
+        balance=Decimal("500.00"),
         realized_pnl=Decimal("0.00"),
         bot_enabled=True,
     )
@@ -1881,9 +1981,18 @@ async def account_events_socket(websocket: WebSocket, ticket: str = ""):
 
 async def demo_feed() -> None:
     """In-memory market ticks only — never touch the DB here or charts freeze."""
+    global mid_price
+    # Seed XAU from live gold once so the first paint is market-aligned.
+    await asyncio.to_thread(fetch_live_xau_mid, True)
+    if live_xau_anchor is not None:
+        market_books["XAUUSD"]["mid"] = live_xau_anchor
+        market_books["XAUUSD"]["day_open"] = live_xau_anchor
+        market_books["XAUUSD"]["day_high"] = live_xau_anchor
+        market_books["XAUUSD"]["day_low"] = live_xau_anchor
+        mid_price = live_xau_anchor
     while True:
         try:
-            tick_market_books()
+            await asyncio.to_thread(tick_market_books)
             await publish_quote_payload(build_quote_payload())
         except Exception:
             logger.exception("Market tick publish failed")
@@ -1925,3 +2034,4 @@ async def bot_worker() -> None:
             logger.exception("Bot worker failed")
         # Slower than market ticks so we don't pin Supabase session slots.
         await asyncio.sleep(BOT_TICK_INTERVAL_SECONDS)
+
